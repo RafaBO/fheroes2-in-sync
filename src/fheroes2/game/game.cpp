@@ -62,9 +62,20 @@ namespace
     std::vector<Player> savedPlayers;
 
     bool updateSoundsOnFocusUpdate = true;
+    bool viewOnlyMode{ false };
     bool needFadeIn{ true };
 
     uint32_t maps_animation_frame = 0;
+}
+
+bool Game::isViewOnlyMode()
+{
+    return viewOnlyMode;
+}
+
+void Game::setViewOnlyMode( const bool enable )
+{
+    viewOnlyMode = enable;
 }
 
 bool Game::isCampaign()

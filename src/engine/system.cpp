@@ -23,6 +23,10 @@
 
 #include "system.h"
 
+#if defined( __EMSCRIPTEN__ )
+#include <emscripten.h>
+#endif
+
 #include <cassert>
 #include <cstdlib>
 #include <functional>
@@ -280,6 +284,9 @@ bool System::isVirtualKeyboardSupported()
 {
 #if defined( ANDROID ) || defined( TARGET_PS_VITA ) || defined( TARGET_NINTENDO_SWITCH ) || defined( __IPHONEOS__ )
     return true;
+#elif defined( __EMSCRIPTEN__ )
+    // A browser on a phone or tablet has no hardware keyboard: the game shows its own keyboard when a text field is touched.
+    return EM_ASM_INT( { return ( ( 'ontouchstart' in window ) || ( navigator.maxTouchPoints > 0 ) ) ? 1 : 0; } ) != 0;
 #else
     return false;
 #endif

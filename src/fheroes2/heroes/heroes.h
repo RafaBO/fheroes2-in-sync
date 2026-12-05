@@ -778,6 +778,18 @@ public:
     static const fheroes2::Sprite & GetPortrait( const int heroId, const int portraitType );
     static const char * getDefaultName( const int heroId );
 
+    // Online games: true if the hero still has the name the game gives him (in the language of the player who started the game).
+    bool hasDefaultName() const
+    {
+        return _name == getDefaultName( _id );
+    }
+
+    // Gives the hero the default name in the language of this computer.
+    void resetToDefaultName()
+    {
+        _name = getDefaultName( _id );
+    }
+
     static bool isValidId( const int32_t heroId )
     {
         return heroId > UNKNOWN && heroId < HEROES_COUNT;

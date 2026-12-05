@@ -31,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <ostream>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -402,7 +403,7 @@ void Game::OpenHeroesDialog( Heroes & hero, bool updateFocus, const bool renderB
     int result = Dialog::ZERO;
 
     while ( it != myHeroes.end() && result != Dialog::CANCEL ) {
-        result = ( *it )->OpenDialog( false, needFade, disableDismiss, false, renderBackgroundDialog, false,
+        result = ( *it )->OpenDialog( Game::isViewOnlyMode(), needFade, disableDismiss || Game::isViewOnlyMode(), false, renderBackgroundDialog, false,
                                       fheroes2::getLanguageFromAbbreviation( Settings::Get().getGameLanguage() ) );
 
         if ( needFade ) {
@@ -862,6 +863,8 @@ fheroes2::GameMode Interface::AdventureMap::StartGame()
             else {
                 Online::guestBeginDay();
             }
+
+            Online::autosaveIfWanted();
         }
 
         // Simultaneous turns (experimental, single human player only): the human plots routes, the computer players choose their routes,
@@ -1071,7 +1074,12 @@ fheroes2::GameMode Interface::AdventureMap::StartGame()
         if ( isNetworkGame && res == fheroes2::GameMode::END_TURN && !skipTurns ) {
             if ( Online::isGuest() ) {
                 // The guest does not walk anything: it hands in its plan and receives the game after the day.
-                const Online::WaitResult waitResult = Online::guestSendPlanAndLoadNextDay();
+                conf.SetCurrentColor( Online::localColor() );
+
+                const Online::WaitHooks waitHooks{ [this]() { redrawForWaiting(); }, [this]() { return viewOnlyTick(); } };
+
+                const Online::WaitResult waitResult
+                    = Online::guestSendPlanAndLoadNextDay( [this]( const std::vector<Online::WalkStep> & steps ) { replayWalk( steps ); }, waitHooks );
 
                 if ( waitResult == Online::WaitResult::DONE ) {
                     Online::setReloadingForNextDay( true );
@@ -1083,7 +1091,12 @@ fheroes2::GameMode Interface::AdventureMap::StartGame()
                 }
             }
             else {
-                const Online::WaitResult waitResult = Online::hostCollectGuestPlans();
+                // The computer players' turns changed the current colour: it is the host's again for the time of the wait.
+                conf.SetCurrentColor( Online::localColor() );
+
+                const Online::WaitHooks waitHooks{ [this]() { redrawForWaiting(); }, [this]() { return viewOnlyTick(); } };
+
+                const Online::WaitResult waitResult = Online::hostCollectGuestPlans( waitHooks );
 
                 if ( waitResult == Online::WaitResult::DONE ) {
                     for ( const PlayerColor remoteColor : Online::remoteColors() ) {
@@ -1490,6 +1503,12 @@ fheroes2::GameMode Interface::AdventureMap::runSimultaneousResolution( const std
             stepping.push_back( hero );
         }
 
+        // Online games: where the heroes of this round start, to record where they got to
+        std::vector<int32_t> stepStart;
+        for ( const Heroes * hero : stepping ) {
+            stepStart.push_back( hero->GetIndex() );
+        }
+
         // The steps of this round. Heroes the human player can see walk with the normal walking animation, all at the same time; the others jump.
         const fheroes2::GameMode stepResult = [&]() {
             const auto finishStep = [&]( Heroes & hero ) {
@@ -1617,6 +1636,14 @@ fheroes2::GameMode Interface::AdventureMap::runSimultaneousResolution( const std
             return stepResult;
         }
 
+        for ( size_t i = 0; i < stepping.size(); ++i ) {
+            if ( stepping[i]->isActive() ) {
+                Online::recordWalkStep( stepping[i]->GetID(), stepStart[i], stepping[i]->GetIndex() );
+            }
+        }
+
+        Online::nextWalkRound();
+
         // The selected hero may have been defeated during this step. The selection moves to another hero (or a castle), otherwise the screen would be
         // drawn for a hero that is gone.
         if ( GetFocusType() == GameFocus::UNSEL || ( GetFocusHeroes() != nullptr && !GetFocusHeroes()->isActive() ) ) {
@@ -1646,6 +1673,262 @@ fheroes2::GameMode Interface::AdventureMap::runSimultaneousResolution( const std
     }
 
     return fheroes2::GameMode::END_TURN;
+}
+
+void Interface::AdventureMap::redrawForWaiting()
+{
+    _radar.SetHide( false );
+    _statusPanel.Reset();
+
+    redraw( REDRAW_GAMEAREA | REDRAW_RADAR | REDRAW_ICONS | REDRAW_BUTTONS | REDRAW_STATUS | REDRAW_BORDER );
+}
+
+bool Interface::AdventureMap::viewOnlyTick()
+{
+    const Settings & conf = Settings::Get();
+    LocalEvent & le = LocalEvent::Get();
+
+    bool isChanged = false;
+
+    // The objects of the map move
+    if ( Game::validateAnimationDelay( Game::DelayType::MAPS_DELAY ) ) {
+        Game::updateAdventureMapAnimationIndex();
+        _gameArea.SetRedraw();
+        isChanged = true;
+    }
+
+    // Scrolling the map with the cursor at the edge of the screen
+    if ( fheroes2::Cursor::isFocusActive() && conf.ScrollSpeed() != SCROLL_SPEED_NONE ) {
+        int scrollDirection = SCROLL_NONE;
+
+        if ( isScrollLeft( le.getMouseCursorPos() ) ) {
+            scrollDirection |= SCROLL_LEFT;
+        }
+        else if ( isScrollRight( le.getMouseCursorPos() ) ) {
+            scrollDirection |= SCROLL_RIGHT;
+        }
+        if ( isScrollTop( le.getMouseCursorPos() ) ) {
+            scrollDirection |= SCROLL_TOP;
+        }
+        else if ( isScrollBottom( le.getMouseCursorPos() ) ) {
+            scrollDirection |= SCROLL_BOTTOM;
+        }
+
+        if ( !_gameArea.isFastScrollEnabled() && _gameArea.mouseIndicatesFastScroll( le.getMouseCursorPos() ) ) {
+            _gameArea.setFastScrollStatus( true );
+        }
+
+        if ( scrollDirection != SCROLL_NONE && _gameArea.isFastScrollEnabled() ) {
+            _gameArea.SetScroll( scrollDirection );
+        }
+    }
+
+    if ( _gameArea.NeedScroll() && Game::validateAnimationDelay( Game::DelayType::SCROLL_DELAY ) ) {
+        _gameArea.Scroll();
+        isChanged = true;
+    }
+
+    const PlayerColor myColor = conf.CurrentColor();
+
+    // The radar moves the map. The icons panel lists the heroes and towns: a double click looks at one of them.
+    // (The panels read the mouse themselves, as in a normal turn: a click is used up when it is read, so it must not be read here first.)
+    if ( le.isMouseCursorPosInArea( _radar.GetRect() ) ) {
+        _radar.QueueEventProcessing();
+        isChanged = true;
+    }
+    else if ( le.isMouseCursorPosInArea( _iconsPanel.GetRect() ) ) {
+        _iconsPanel.queueEventProcessing();
+        isChanged = true;
+    }
+    else if ( le.MouseClickLeft( _gameArea.GetROI() ) ) {
+        // A hero or town of the player on the map: look at it
+        const int32_t tileIndex = _gameArea.GetValidTileIdFromPoint( le.getMouseCursorPos() );
+
+        if ( tileIndex >= 0 ) {
+            Heroes * hero = world.getTile( tileIndex ).getHero();
+            Castle * castle = world.getCastleEntrance( Maps::GetPoint( tileIndex ) );
+
+            if ( hero != nullptr && hero->GetColor() == myColor ) {
+                Game::OpenHeroesDialog( *hero, false, true );
+                isChanged = true;
+            }
+            else if ( castle != nullptr && castle->GetColor() == myColor ) {
+                Game::OpenCastleDialog( *castle, false, true );
+                isChanged = true;
+            }
+        }
+    }
+
+    if ( isChanged ) {
+        // The dialogs may have changed the cursor and the panels
+        Cursor::Get().SetThemes( Cursor::POINTER );
+    }
+
+    return isChanged;
+}
+
+void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & steps )
+{
+    if ( steps.empty() ) {
+        return;
+    }
+
+    const Online::ReplayScope replayScope;
+
+    const Settings & conf = Settings::Get();
+    LocalEvent & le = LocalEvent::Get();
+    fheroes2::Display & display = fheroes2::Display::instance();
+
+    const PlayerColor myColor = conf.CurrentColor();
+    const bool isAnimationWanted = conf.HeroesMoveSpeed() != 10;
+
+    Cursor::Get().SetThemes( Cursor::WAIT );
+
+    // The steps are grouped by round: all heroes of a round move at the same time
+    std::map<uint32_t, std::vector<const Online::WalkStep *>> rounds;
+    for ( const Online::WalkStep & step : steps ) {
+        rounds[step.tick].push_back( &step );
+    }
+
+    std::set<Heroes *> movedHeroes;
+
+    const auto placeHero = []( Heroes & hero, const int32_t index ) {
+        const int32_t oldIndex = hero.GetIndex();
+        if ( oldIndex >= 0 && world.getTile( oldIndex ).getHero() == &hero ) {
+            world.getTile( oldIndex ).setHero( nullptr );
+        }
+
+        hero.SetIndex( index );
+        world.getTile( index ).setHero( &hero );
+    };
+
+    const auto finishStep = []( Heroes & hero ) {
+        // The hero ends every step on the standing frame
+        if ( hero.isActive() && hero.GetSpriteIndex() >= 0 && hero.GetSpriteIndex() < 45 ) {
+            hero.SetSpriteIndex( hero.GetSpriteIndex() - hero.GetSpriteIndex() % 9 );
+        }
+
+        hero.SetMove( false );
+        hero.GetPath().Reset();
+    };
+
+    for ( const auto & [tick, roundSteps] : rounds ) {
+        std::vector<Heroes *> animated;
+        std::vector<Heroes *> jumping;
+        std::set<int32_t> targetTiles;
+
+        for ( const Online::WalkStep * step : roundSteps ) {
+            if ( !Heroes::isValidId( step->heroId ) ) {
+                continue;
+            }
+
+            Heroes * hero = world.GetHeroes( step->heroId );
+            if ( hero == nullptr || !hero->isActive() ) {
+                continue;
+            }
+
+            movedHeroes.insert( hero );
+
+            // Whatever happened before, the hero starts the step where the host's hero did
+            if ( hero->GetIndex() != step->from ) {
+                placeHero( *hero, step->from );
+            }
+
+            const int direction = Maps::GetDirection( step->from, step->to );
+            if ( direction == Direction::UNKNOWN || !Maps::isValidDirection( step->from, direction ) || Maps::GetDirectionIndex( step->from, direction ) != step->to ) {
+                // Not a step to a neighbouring tile (a gate, a teleport): the hero is simply there
+                placeHero( *hero, step->to );
+                continue;
+            }
+
+            hero->GetPath().setPath( { Route::Step( step->to, step->from, direction, 100 ) } );
+            hero->SetMove( true );
+
+            const bool isSeen = !world.getTile( step->from ).isFog( myColor ) || !world.getTile( step->to ).isFog( myColor );
+
+            if ( isAnimationWanted && isSeen && targetTiles.insert( step->to ).second ) {
+                animated.push_back( hero );
+            }
+            else {
+                jumping.push_back( hero );
+            }
+        }
+
+        int animationFrames = 0;
+
+        while ( !animated.empty() ) {
+            if ( !le.HandleEvents( false, true ) ) {
+                if ( Game::processExitEvent() == fheroes2::GameMode::QUIT_GAME ) {
+                    return;
+                }
+            }
+
+            // A step takes a few dozen frames at most. If it does not end, the hero jumps so this can never freeze.
+            if ( ++animationFrames > 120 ) {
+                for ( Heroes * hero : animated ) {
+                    jumping.push_back( hero );
+                }
+
+                animated.clear();
+                break;
+            }
+
+            for ( auto it = animated.begin(); it != animated.end(); ) {
+                Heroes * hero = *it;
+
+                const bool isStepMade = hero->Move( false );
+
+                if ( isStepMade || !hero->isActive() || !hero->isMoveEnabled() ) {
+                    finishStep( *hero );
+                    it = animated.erase( it );
+                }
+                else {
+                    ++it;
+                }
+            }
+
+            // The camera follows one of the player's own heroes, else the first hero that moves
+            Heroes * cameraHero = nullptr;
+            for ( Heroes * hero : animated ) {
+                if ( hero->GetColor() == myColor ) {
+                    cameraHero = hero;
+                    break;
+                }
+            }
+
+            if ( cameraHero == nullptr && !animated.empty() ) {
+                cameraHero = animated.front();
+            }
+
+            if ( cameraHero != nullptr && cameraHero->isActive() ) {
+                _gameArea.SetCenter( cameraHero->GetCenter() );
+                _gameArea.ShiftCenter( cameraHero->getCurrentPixelOffset() );
+            }
+
+            redraw( REDRAW_GAMEAREA );
+            display.render();
+
+            fheroes2::delayforMs( 20 );
+        }
+
+        for ( Heroes * hero : jumping ) {
+            if ( hero->isActive() ) {
+                hero->Move( true );
+                finishStep( *hero );
+            }
+        }
+
+        redraw( REDRAW_GAMEAREA | REDRAW_RADAR );
+        display.render();
+
+        fheroes2::delayforMs( 120 );
+    }
+
+    for ( Heroes * hero : movedHeroes ) {
+        finishStep( *hero );
+    }
+
+    Cursor::Get().SetThemes( Cursor::POINTER );
 }
 
 fheroes2::GameMode Interface::AdventureMap::HumanTurn( const bool isLoadedFromSave )

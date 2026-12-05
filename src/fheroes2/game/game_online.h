@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,6 +67,24 @@ namespace Online
 
     constexpr int maxGuests = 5;
 
+    // One step of one hero during the walk of a day: the host records them and sends them to the guests, who play them again as an animation.
+    struct WalkStep
+    {
+        uint32_t tick{ 0 };
+        uint8_t heroId{ 0 };
+        int32_t from{ -1 };
+        int32_t to{ -1 };
+    };
+
+    // What the game screen offers while a player waits for the others: redraw the map, and answer the mouse (looking at the map, towns and heroes only).
+    struct WaitHooks
+    {
+        // Draws the adventure map (without showing it yet)
+        std::function<void()> redrawScreen;
+        // Handles the mouse and the animation of the map. Returns true if the screen has to be drawn again.
+        std::function<bool()> viewTick;
+    };
+
     // True in the browser build, where the page provides the links.
     bool isAvailable();
 
@@ -100,13 +119,38 @@ namespace Online
 
     // Host: waits until the plan of every guest for the current day has arrived, then merges the plans into the game. The heroes of the guests keep the
     // routes they plotted. A guest who has left is replaced by the computer.
-    WaitResult hostCollectGuestPlans();
+    WaitResult hostCollectGuestPlans( const WaitHooks & hooks );
+
+    // Host: remembers one step of the walk of the day (only the steps that moved a hero).
+    void recordWalkStep( const int heroId, const int32_t from, const int32_t to );
+
+    // Host: the next round of the walk begins.
+    void nextWalkRound();
+
+    // True while a walk is shown again on a guest's screen (the heroes only move, nothing happens at the places they pass).
+    bool isReplayingWalk();
 
     // Guest: remembers the heroes the player owns at the start of the day (so heroes dismissed during planning can be reported).
     void guestBeginDay();
 
-    // Guest: sends the plan for the current day, waits for the host's snapshot of the next day and loads it. Returns DONE when a new day has been loaded.
-    WaitResult guestSendPlanAndLoadNextDay();
+    // Guest: sends the plan for the current day, waits for the host's snapshot of the next day, shows the walk of the day (through the given function) and
+    // loads the snapshot. Returns DONE when a new day has been loaded.
+    WaitResult guestSendPlanAndLoadNextDay( const std::function<void( const std::vector<WalkStep> & )> & showWalk, const WaitHooks & hooks );
+
+    // Each player may let the game save itself on his computer at the end of every turn (chosen on the colour screen). The save can be loaded as a Hot
+    // Seat game.
+    bool isAutosaveEnabled();
+    void autosaveIfWanted();
+
+    // Used while a walk is shown again.
+    class ReplayScope final
+    {
+    public:
+        ReplayScope();
+        ReplayScope( const ReplayScope & ) = delete;
+        ReplayScope & operator=( const ReplayScope & ) = delete;
+        ~ReplayScope();
+    };
 
     // Guest: loads the snapshot that the host sent (used when joining and every new day).
     bool loadSnapshotFromHost();

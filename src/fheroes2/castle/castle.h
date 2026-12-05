@@ -291,6 +291,12 @@ public:
     // Draw image castle to position.
     void DrawImageCastle( const fheroes2::Point & pt ) const;
 
+    // Online games: the English original of the castle's name if it is one of the names the game gives to towns (in any language), otherwise nullptr.
+    const char * getDefaultNameOriginal() const;
+
+    // Gives the castle the translation (in the language of this computer) of the given original name.
+    void setNameFromOriginal( const char * originalName );
+
     CastleDialogReturnValue OpenDialog( const bool openConstructionWindow, const bool openMageGuildWindow, const bool fade, const bool renderBackgroundDialog );
 
     int GetAttackModificator( const std::string * /* unused */ ) const

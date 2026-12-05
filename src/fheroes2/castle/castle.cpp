@@ -2164,6 +2164,27 @@ bool Castle::BuyBoat() const
     return true;
 }
 
+const char * Castle::getDefaultNameOriginal() const
+{
+    for ( const char * originalName : defaultCastleNames ) {
+        if ( _name == _( originalName ) ) {
+            return originalName;
+        }
+    }
+
+    return nullptr;
+}
+
+void Castle::setNameFromOriginal( const char * originalName )
+{
+    for ( const char * candidate : defaultCastleNames ) {
+        if ( std::string( candidate ) == originalName ) {
+            _name = _( candidate );
+            return;
+        }
+    }
+}
+
 void Castle::setName( const std::set<std::string, std::less<>> & usedNames )
 {
     assert( _name.empty() );

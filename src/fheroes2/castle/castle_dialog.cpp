@@ -362,12 +362,14 @@ Castle::CastleDialogReturnValue Castle::OpenDialog( const bool openConstructionW
     };
 
     // Castle army (top) bar.
-    ArmyBar topArmyBar( &_army, false, false );
+    const bool isViewOnly = Game::isViewOnlyMode();
+
+    ArmyBar topArmyBar( &_army, false, isViewOnly );
     setArmyBarParameters( topArmyBar, { dialogRoi.x + 112, rectSign1.y } );
     topArmyBar.Redraw( display );
 
     // Hero army (bottom) bar.
-    ArmyBar bottomArmyBar( hero ? &hero->GetArmy() : nullptr, false, false );
+    ArmyBar bottomArmyBar( hero ? &hero->GetArmy() : nullptr, false, isViewOnly );
     setArmyBarParameters( bottomArmyBar, { dialogRoi.x + 112, rectSign2.y } );
 
     if ( hero && alphaHero != 0 ) {
@@ -663,10 +665,21 @@ Castle::CastleDialogReturnValue Castle::OpenDialog( const bool openConstructionW
                         bottomArmyBar.ResetSelected();
                     }
 
-                    if ( isMagicGuild ) {
+                    if ( isViewOnly && !isMagicGuild && it->id != BUILD_THIEVESGUILD ) {
+                        // While waiting for the other players a building can only be looked at.
                         const fheroes2::ButtonRestorer exitRestorer( buttonExit );
 
-                        if ( purchaseSpellBookIfNecessary( *this, hero ) ) {
+                        if ( isMonsterDwelling ) {
+                            Dialog::DwellingInfo( Monster( _race, it->id ), getMonstersInDwelling( it->id ) );
+                        }
+                        else {
+                            fheroes2::showStandardTextMessage( GetStringBuilding( it->id ), GetDescriptionBuilding( it->id ), Dialog::OK );
+                        }
+                    }
+                    else if ( isMagicGuild ) {
+                        const fheroes2::ButtonRestorer exitRestorer( buttonExit );
+
+                        if ( !isViewOnly && purchaseSpellBookIfNecessary( *this, hero ) ) {
                             // Guest hero purchased the spellbook, redraw the resource panel
                             needRedraw = true;
                         }

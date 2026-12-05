@@ -52,7 +52,8 @@
 #include "game_interface.h"
 #include "game_static.h"
 #include "game_string.h"
-#include "heroes.h" // IWYU pragma: associated
+#include "heroes.h"
+#include "game_online.h" // IWYU pragma: associated
 #include "icn.h"
 #include "image.h"
 #include "interface_base.h"
@@ -3744,6 +3745,11 @@ void Heroes::ScoutRadar() const
 
 void Heroes::Action( const int tileIndex )
 {
+    // Online games: a walk that the host has already played is only shown again; nothing happens at the places the heroes pass.
+    if ( Online::isReplayingWalk() ) {
+        return;
+    }
+
     // Hero may be lost while performing the action, reset the focus after completing the action (and update environment sounds and music if necessary)
     struct FocusUpdater
     {

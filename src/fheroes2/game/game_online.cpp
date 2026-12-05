@@ -30,6 +30,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -65,6 +66,7 @@
 #include "screen.h"
 #include "serialize.h"
 #include "settings.h"
+#include "system.h"
 #include "tools.h"
 #include "translations.h"
 #include "ui_button.h"
@@ -334,6 +336,36 @@ namespace
     bool peerLeft{ false };
     std::string peerLeftMessage;
 
+    // Host: the steps of the walk of the day, for the guests who watch it again
+    std::vector<Online::WalkStep> walkLog;
+    uint32_t walkTick{ 0 };
+    // Guest: what came with the last snapshot
+    std::vector<Online::WalkStep> receivedWalk;
+    std::vector<int> receivedDefaultNameHeroes;
+    std::vector<std::pair<int32_t, std::string>> receivedDefaultNameCastles;
+
+    bool isReplaying{ false };
+    bool isAutosaveOn{ false };
+
+    void putU32( std::vector<uint8_t> & out, const uint32_t value )
+    {
+        for ( int shift = 0; shift < 32; shift += 8 ) {
+            out.push_back( static_cast<uint8_t>( ( value >> shift ) & 0xFF ) );
+        }
+    }
+
+    bool getU32( const std::vector<uint8_t> & in, size_t & pos, uint32_t & value )
+    {
+        if ( pos + 4 > in.size() ) {
+            return false;
+        }
+
+        value = static_cast<uint32_t>( in[pos] ) | ( static_cast<uint32_t>( in[pos + 1] ) << 8 ) | ( static_cast<uint32_t>( in[pos + 2] ) << 16 )
+                | ( static_cast<uint32_t>( in[pos + 3] ) << 24 );
+        pos += 4;
+        return true;
+    }
+
     PlayerColor colorFromIndex( const int index )
     {
         return Color::IndexToColor( index );
@@ -368,6 +400,74 @@ namespace
     int knownSlots()
     {
         return std::min( linkSlotCount(), Online::maxGuests );
+    }
+
+    // The heroes and towns that still carry the names the game gave them: each player sees them in his own language, so only the fact is sent.
+    void appendDefaultNames( std::vector<uint8_t> & out )
+    {
+        std::vector<int> heroIds;
+        for ( int id = 0; id < 256; ++id ) {
+            if ( !Heroes::isValidId( id ) ) {
+                continue;
+            }
+
+            const Heroes * hero = world.GetHeroes( id );
+            if ( hero != nullptr && hero->hasDefaultName() ) {
+                heroIds.push_back( id );
+            }
+        }
+
+        putU32( out, static_cast<uint32_t>( heroIds.size() ) );
+        for ( const int id : heroIds ) {
+            out.push_back( static_cast<uint8_t>( id ) );
+        }
+
+        std::vector<std::pair<int32_t, std::string>> castleNames;
+        const int32_t tileCount = world.w() * world.h();
+        for ( int32_t index = 0; index < tileCount; ++index ) {
+            const Castle * castle = world.getCastleEntrance( Maps::GetPoint( index ) );
+            if ( castle == nullptr || castle->GetIndex() != index ) {
+                continue;
+            }
+
+            if ( const char * original = castle->getDefaultNameOriginal(); original != nullptr ) {
+                castleNames.emplace_back( index, original );
+            }
+        }
+
+        putU32( out, static_cast<uint32_t>( castleNames.size() ) );
+        for ( const auto & [index, name] : castleNames ) {
+            putU32( out, static_cast<uint32_t>( index ) );
+            out.push_back( static_cast<uint8_t>( std::min<size_t>( name.size(), 255 ) ) );
+            out.insert( out.end(), name.begin(), name.begin() + std::min<size_t>( name.size(), 255 ) );
+        }
+    }
+
+    // Host: what the guest of this colour receives: colours, names, the walk of the day (only what the guest can see) and the game itself.
+    std::vector<uint8_t> buildSnapshotPayload( const PlayerColor guestColor, const std::vector<uint8_t> & names, const bool withWalk )
+    {
+        std::vector<uint8_t> payload{ static_cast<uint8_t>( guestColor ), static_cast<uint8_t>( hostColor ) };
+        payload.insert( payload.end(), names.begin(), names.end() );
+
+        std::vector<Online::WalkStep> visible;
+        if ( withWalk ) {
+            for ( const Online::WalkStep & step : walkLog ) {
+                if ( !world.getTile( step.from ).isFog( guestColor ) || !world.getTile( step.to ).isFog( guestColor ) ) {
+                    visible.push_back( step );
+                }
+            }
+        }
+
+        putU32( payload, static_cast<uint32_t>( visible.size() ) );
+        for ( const Online::WalkStep & step : visible ) {
+            putU32( payload, step.tick );
+            payload.push_back( step.heroId );
+            putU32( payload, static_cast<uint32_t>( step.from ) );
+            putU32( payload, static_cast<uint32_t>( step.to ) );
+        }
+
+        payload.insert( payload.end(), hostSnapshot.begin(), hostSnapshot.end() );
+        return payload;
     }
 
     // Host: send to one guest
@@ -746,9 +846,10 @@ namespace
             }
             else if ( guest.isActive && !hostSnapshot.empty() && message.day != hostSnapshotDay ) {
                 // The guest is behind (it came back after losing its game): give it today's snapshot.
-                std::vector<uint8_t> payload{ static_cast<uint8_t>( guest.color ), static_cast<uint8_t>( hostColor ) };
-                payload.insert( payload.end(), hostSnapshot.begin(), hostSnapshot.end() );
-                sendToSlot( slot, MSG_SNAPSHOT, hostSnapshotDay, payload );
+                std::vector<uint8_t> names;
+                putU32( names, 0 );
+                putU32( names, 0 );
+                sendToSlot( slot, MSG_SNAPSHOT, hostSnapshotDay, buildSnapshotPayload( guest.color, names, false ) );
             }
             else if ( !seatsAreFinal ) {
                 // Somebody who joins while the colours are chosen gets the table.
@@ -781,10 +882,61 @@ namespace
             break;
         case MSG_SNAPSHOT:
             if ( message.day > receivedSnapshotDay && message.payload.size() > 2 ) {
-                myColor = static_cast<PlayerColor>( message.payload[0] );
-                hostColor = static_cast<PlayerColor>( message.payload[1] );
-                receivedSnapshot.assign( message.payload.begin() + 2, message.payload.end() );
-                receivedSnapshotDay = message.day;
+                const std::vector<uint8_t> & in = message.payload;
+                size_t pos = 2;
+                uint32_t count = 0;
+                bool isValid = true;
+
+                std::vector<int> heroes;
+                std::vector<std::pair<int32_t, std::string>> castles;
+                std::vector<Online::WalkStep> walk;
+
+                isValid = isValid && getU32( in, pos, count ) && pos + count <= in.size();
+                for ( uint32_t i = 0; isValid && i < count; ++i ) {
+                    heroes.push_back( in[pos++] );
+                }
+
+                isValid = isValid && getU32( in, pos, count );
+                for ( uint32_t i = 0; isValid && i < count; ++i ) {
+                    uint32_t index = 0;
+                    isValid = getU32( in, pos, index ) && pos < in.size();
+                    if ( isValid ) {
+                        const size_t length = in[pos++];
+                        isValid = pos + length <= in.size();
+                        if ( isValid ) {
+                            castles.emplace_back( static_cast<int32_t>( index ), std::string( in.begin() + pos, in.begin() + pos + length ) );
+                            pos += length;
+                        }
+                    }
+                }
+
+                isValid = isValid && getU32( in, pos, count );
+                for ( uint32_t i = 0; isValid && i < count; ++i ) {
+                    Online::WalkStep step;
+                    uint32_t from = 0;
+                    uint32_t to = 0;
+                    isValid = getU32( in, pos, step.tick ) && pos < in.size();
+                    if ( isValid ) {
+                        step.heroId = in[pos++];
+                        isValid = getU32( in, pos, from ) && getU32( in, pos, to );
+                    }
+
+                    if ( isValid ) {
+                        step.from = static_cast<int32_t>( from );
+                        step.to = static_cast<int32_t>( to );
+                        walk.push_back( step );
+                    }
+                }
+
+                if ( isValid ) {
+                    myColor = static_cast<PlayerColor>( in[0] );
+                    hostColor = static_cast<PlayerColor>( in[1] );
+                    receivedDefaultNameHeroes = std::move( heroes );
+                    receivedDefaultNameCastles = std::move( castles );
+                    receivedWalk = std::move( walk );
+                    receivedSnapshot.assign( in.begin() + pos, in.end() );
+                    receivedSnapshotDay = message.day;
+                }
             }
             break;
         case MSG_SEATS: {
@@ -837,10 +989,49 @@ namespace
 
     // ----- Dialogs -----
 
+    // A button in the bottom right corner of the screen, far from everything else, so it is not pressed by mistake.
+    class CornerButton
+    {
+    public:
+        explicit CornerButton( const char * text, const int32_t slotFromRight = 0 )
+        {
+            const bool isEvil = Settings::Get().isEvilInterfaceEnabled();
+
+            fheroes2::Sprite released;
+            fheroes2::Sprite pressed;
+            fheroes2::getTextAdaptedSprite( released, pressed, text, isEvil ? ICN::EMPTY_EVIL_BUTTON : ICN::EMPTY_GOOD_BUTTON,
+                                            isEvil ? ICN::STONEBAK_EVIL : ICN::STONEBAK );
+
+            const fheroes2::Display & display = fheroes2::Display::instance();
+            _button.setSprite( released, pressed );
+            _button.setPosition( display.width() - released.width() - 10 - slotFromRight, display.height() - released.height() - 10 );
+        }
+
+        fheroes2::ButtonSprite & button()
+        {
+            return _button;
+        }
+
+        int32_t width() const
+        {
+            return _button.area().width;
+        }
+
+        void draw()
+        {
+            _button.draw();
+        }
+
+    private:
+        fheroes2::ButtonSprite _button;
+    };
+
     class DialogWindow
     {
     public:
-        DialogWindow( const int32_t width, const int32_t height, const std::string & title, const char * buttonText, const char * secondButtonText = nullptr )
+        // The main button(s) are inside the window; the corner button (leave, cancel) is in the corner of the screen.
+        DialogWindow( const int32_t width, const int32_t height, const std::string & title, const char * mainButtonText, const char * secondButtonText = nullptr,
+                      const char * cornerButtonText = nullptr )
             : _display( fheroes2::Display::instance() )
             , _restorer( _display, ( _display.width() - width ) / 2 - 16, ( _display.height() - height ) / 2 - 16, width + 32, height + 32 )
             , _window( width, height, true, _display )
@@ -853,16 +1044,25 @@ namespace
             _bodyArea = { area.x + 15, area.y + 40, area.width - 30, area.height - 40 - 50 };
             _bodyRestorer = std::make_unique<fheroes2::ImageRestorer>( _display, _bodyArea.x, _bodyArea.y, _bodyArea.width, _bodyArea.height );
 
-            if ( secondButtonText != nullptr ) {
-                _window.renderTextAdaptedButtonSprite( _button, buttonText, { 20, 10 }, fheroes2::StandardWindow::Padding::BOTTOM_LEFT );
+            if ( mainButtonText != nullptr && secondButtonText != nullptr ) {
+                _window.renderTextAdaptedButtonSprite( _button, mainButtonText, { 20, 10 }, fheroes2::StandardWindow::Padding::BOTTOM_LEFT );
                 _window.renderTextAdaptedButtonSprite( _secondButton, secondButtonText, { 20, 10 }, fheroes2::StandardWindow::Padding::BOTTOM_RIGHT );
-                _hasSecondButton = true;
+                _hasMain = true;
+                _hasSecond = true;
             }
-            else {
-                _window.renderTextAdaptedButtonSprite( _button, buttonText, { 0, 10 }, fheroes2::StandardWindow::Padding::BOTTOM_CENTER );
+            else if ( mainButtonText != nullptr ) {
+                _window.renderTextAdaptedButtonSprite( _button, mainButtonText, { 0, 10 }, fheroes2::StandardWindow::Padding::BOTTOM_CENTER );
+                _hasMain = true;
             }
 
-            _display.render( _window.totalArea() );
+            if ( cornerButtonText != nullptr ) {
+                _corner = std::make_unique<CornerButton>( cornerButtonText );
+                const fheroes2::Rect cornerArea = _corner->button().area();
+                _cornerRestorer = std::make_unique<fheroes2::ImageRestorer>( _display, cornerArea.x - 6, cornerArea.y - 6, cornerArea.width + 12, cornerArea.height + 12 );
+                _corner->draw();
+            }
+
+            _display.render();
         }
 
         void setBody( const std::string & text, const bool large = false )
@@ -891,9 +1091,24 @@ namespace
             return _secondButton;
         }
 
+        fheroes2::ButtonSprite & cornerButton()
+        {
+            return _corner->button();
+        }
+
+        bool hasMainButton() const
+        {
+            return _hasMain;
+        }
+
         bool hasSecondButton() const
         {
-            return _hasSecondButton;
+            return _hasSecond;
+        }
+
+        bool hasCornerButton() const
+        {
+            return _corner != nullptr;
         }
 
         const fheroes2::Rect & activeArea() const
@@ -903,7 +1118,23 @@ namespace
 
         void renderAll()
         {
-            _display.render( _window.totalArea() );
+            _display.render();
+        }
+
+        // The buttons look pressed while the mouse button is held on them.
+        void updateButtons( const LocalEvent & le )
+        {
+            if ( _hasMain ) {
+                _button.drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( _button.area() ) );
+            }
+
+            if ( _hasSecond ) {
+                _secondButton.drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( _secondButton.area() ) );
+            }
+
+            if ( _corner != nullptr ) {
+                _corner->button().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( _corner->button().area() ) );
+            }
         }
 
     private:
@@ -914,7 +1145,10 @@ namespace
         std::unique_ptr<fheroes2::ImageRestorer> _bodyRestorer;
         fheroes2::ButtonSprite _button;
         fheroes2::ButtonSprite _secondButton;
-        bool _hasSecondButton{ false };
+        std::unique_ptr<CornerButton> _corner;
+        std::unique_ptr<fheroes2::ImageRestorer> _cornerRestorer;
+        bool _hasMain{ false };
+        bool _hasSecond{ false };
         std::string _lastBody;
     };
 
@@ -969,8 +1203,28 @@ namespace
         }
     }
 
-    // Shows a small window until the condition is true. While a link is down the text says the game is paused. Returns how the wait ended.
-    Online::WaitResult waitForEvent( const std::function<bool()> & isDone, const std::function<std::string()> & makeText, const bool hostCanDropPlayers )
+    // Looks at the map, towns and heroes only: set while a player waits for the others.
+    struct ViewOnlyScope
+    {
+        ViewOnlyScope()
+        {
+            Game::setViewOnlyMode( true );
+        }
+
+        ViewOnlyScope( const ViewOnlyScope & ) = delete;
+        ViewOnlyScope & operator=( const ViewOnlyScope & ) = delete;
+
+        ~ViewOnlyScope()
+        {
+            Game::setViewOnlyMode( false );
+        }
+    };
+
+    // Waits until the condition is true. The adventure map stays on the screen and can be looked at (map, towns, heroes: nothing can be changed); a short
+    // text in the corner says what the game waits for and the buttons to leave are in the corner of the screen. While a link is down the text says that
+    // the game is paused. Returns how the wait ended.
+    Online::WaitResult waitForEvent( const std::function<bool()> & isDone, const std::function<std::string()> & makeText, const bool hostCanDropPlayers,
+                                     const Online::WaitHooks & hooks )
     {
         pumpMessages();
 
@@ -998,11 +1252,41 @@ namespace
         }
 
         const CursorRestorer cursorRestorer( true, Cursor::POINTER );
+        const ViewOnlyScope viewOnlyScope;
 
-        DialogWindow dialog( 440, 200, _( "Online game" ), _( "LEAVE" ), hostCanDropPlayers ? _( "DROP MISSING" ) : nullptr );
-        dialog.setBody( makeText() );
-
+        fheroes2::Display & display = fheroes2::Display::instance();
         LocalEvent & le = LocalEvent::Get();
+
+        CornerButton leaveButton( _( "LEAVE" ) );
+        std::unique_ptr<CornerButton> dropButton;
+        if ( hostCanDropPlayers ) {
+            dropButton = std::make_unique<CornerButton>( _( "DROP MISSING" ), leaveButton.width() + 10 );
+        }
+
+        std::string text = makeText();
+
+        const auto drawEverything = [&]() {
+            if ( hooks.redrawScreen ) {
+                hooks.redrawScreen();
+            }
+
+            // The note about what the game waits for
+            const int32_t noteWidth = std::min( 330, display.width() - 20 );
+            fheroes2::Text note( text, fheroes2::FontType::normalYellow() );
+            const int32_t noteHeight = note.height( noteWidth - 12 );
+            fheroes2::Fill( display, 8, 8, noteWidth, noteHeight + 12, 0 );
+            fheroes2::DrawRect( display, { 8, 8, noteWidth, noteHeight + 12 }, 0xB0 );
+            note.draw( 14, 14, noteWidth - 12, display );
+
+            leaveButton.draw();
+            if ( dropButton != nullptr ) {
+                dropButton->draw();
+            }
+
+            display.render();
+        };
+
+        drawEverything();
 
         while ( true ) {
             if ( !le.HandleEvents( true, true ) ) {
@@ -1023,23 +1307,39 @@ namespace
                 return Online::WaitResult::PEER_LEFT;
             }
 
-            dialog.setBody( makeText() );
+            bool isRedrawNeeded = false;
 
-            dialog.button().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( dialog.button().area() ) );
-            if ( dialog.hasSecondButton() ) {
-                dialog.secondButton().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( dialog.secondButton().area() ) );
+            if ( std::string newText = makeText(); newText != text ) {
+                text = std::move( newText );
+                isRedrawNeeded = true;
             }
 
-            dialog.renderAll();
+            if ( hooks.viewTick && hooks.viewTick() ) {
+                isRedrawNeeded = true;
+            }
 
-            if ( le.MouseClickLeft( dialog.button().area() ) ) {
+            if ( isRedrawNeeded ) {
+                drawEverything();
+            }
+
+            leaveButton.button().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( leaveButton.button().area() ) );
+            if ( dropButton != nullptr ) {
+                dropButton->button().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( dropButton->button().area() ) );
+            }
+
+            display.render( fheroes2::Rect( leaveButton.button().area().x - ( dropButton != nullptr ? dropButton->width() + 40 : 10 ), leaveButton.button().area().y - 6,
+                                            ( dropButton != nullptr ? dropButton->width() + 40 : 10 ) + leaveButton.width() + 14, leaveButton.button().area().height + 12 ) );
+
+            if ( le.MouseClickLeft( leaveButton.button().area() ) ) {
                 if ( fheroes2::showStandardTextMessage( _( "Leave game" ), _( "Do you really want to leave the online game? The other players will be told." ),
                                                        Dialog::YES | Dialog::NO )
                      == Dialog::YES ) {
                     return Online::WaitResult::LEFT;
                 }
+
+                drawEverything();
             }
-            else if ( dialog.hasSecondButton() && le.MouseClickLeft( dialog.secondButton().area() ) ) {
+            else if ( dropButton != nullptr && le.MouseClickLeft( dropButton->button().area() ) ) {
                 const std::vector<int> missing = slotsWithLinkDown();
                 if ( !missing.empty()
                      && fheroes2::showStandardTextMessage( _( "Drop missing players" ),
@@ -1050,6 +1350,8 @@ namespace
                         replaceGuestByComputer( slot, "connection lost" );
                     }
                 }
+
+                drawEverything();
             }
         }
     }
@@ -1075,10 +1377,11 @@ namespace
         const int32_t width = 540;
         const int32_t height = 330;
 
-        DialogWindow dialog( width, height, _( "Choose your colour and faction" ), _( "READY" ), _( "LEAVE" ) );
+        DialogWindow dialog( width, height, _( "Choose your colour and faction" ), _( "READY" ), nullptr, _( "LEAVE" ) );
         const fheroes2::Rect area = dialog.activeArea();
 
         const fheroes2::Rect tableArea( area.x + 10, area.y + 38, area.width - 20, area.height - 38 - 56 );
+        const fheroes2::Rect autosaveArea( area.x + 40, area.y + area.height - 74, area.width - 80, 20 );
         fheroes2::ImageRestorer tableRestorer( display, tableArea.x, tableArea.y, tableArea.width, tableArea.height );
 
         const int32_t columnWidth = tableArea.width / colorCount;
@@ -1093,9 +1396,11 @@ namespace
 
             for ( int i = 0; i < colorCount; ++i ) {
                 const int32_t x = tableArea.x + i * columnWidth;
-                const fheroes2::Sprite & colorIcon = Assets::getImage( ICN::NGEXTRA, static_cast<uint32_t>( i ) + 3 );
                 const bool isAvailable = seatTable.isAvailable[i];
                 const uint8_t owner = seatTable.owner[i];
+
+                // A player sits at this colour: the icon shows a human. A free colour shows "computer or human".
+                const fheroes2::Sprite & colorIcon = Assets::getImage( ICN::NGEXTRA, static_cast<uint32_t>( i ) + ( owner != ownerFree ? 9 : 3 ) );
 
                 colorRects[i] = { x + ( columnWidth - colorIcon.width() ) / 2, tableArea.y + 6, colorIcon.width(), colorIcon.height() };
                 raceRects[i] = {};
@@ -1125,7 +1430,13 @@ namespace
                 text.draw( x, raceRects[i].y + raceRects[i].height + 8, columnWidth, display );
             }
 
+            // The choice of this player only: save the game on his computer at the end of every turn
+            fheroes2::Text autosaveText( std::string( isAutosaveOn ? "[x] " : "[ ] " ) + _( "Save the game at the end of every turn (on this computer)" ),
+                                         fheroes2::FontType::smallWhite() );
+            autosaveText.draw( autosaveArea.x, autosaveArea.y, autosaveArea.width, display );
+
             display.render( tableArea );
+            display.render( autosaveArea );
         };
 
         // The host first publishes the table, a guest waits for it.
@@ -1211,12 +1522,21 @@ namespace
                 }
             }
 
-            dialog.button().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( dialog.button().area() ) );
-            dialog.secondButton().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( dialog.secondButton().area() ) );
+            dialog.updateButtons( le );
             dialog.renderAll();
 
             if ( !hasTable ) {
+                // The guest may still leave while the table is on its way.
+                if ( le.MouseClickLeft( dialog.cornerButton().area() ) ) {
+                    return SeatResult::LEFT;
+                }
+
                 continue;
+            }
+
+            if ( le.MouseClickLeft( autosaveArea ) ) {
+                isAutosaveOn = !isAutosaveOn;
+                seatTableChanged = true;
             }
 
             const int mySeat = seatOfOwner( seatTable, myId() );
@@ -1252,7 +1572,7 @@ namespace
                 sendMyChoice( mySeat, seatTable.race[mySeat], !seatTable.isReady[mySeat] );
             }
 
-            if ( le.MouseClickLeft( dialog.secondButton().area() ) ) {
+            if ( le.MouseClickLeft( dialog.cornerButton().area() ) ) {
                 if ( fheroes2::showStandardTextMessage( _( "Leave game" ), _( "Do you really want to leave the online game? The other players will be told." ),
                                                        Dialog::YES | Dialog::NO )
                      == Dialog::YES ) {
@@ -1429,21 +1749,85 @@ namespace Online
 
         std::remove( path.c_str() );
 
+        std::vector<uint8_t> names;
+        appendDefaultNames( names );
+
         // A guest whose link is down gets the snapshot when it comes back and says hello.
         for ( int slot = 0; slot < maxGuests; ++slot ) {
             if ( !guestSlots[slot].isActive ) {
                 continue;
             }
 
-            std::vector<uint8_t> payload{ static_cast<uint8_t>( guestSlots[slot].color ), static_cast<uint8_t>( hostColor ) };
-            payload.insert( payload.end(), hostSnapshot.begin(), hostSnapshot.end() );
-            sendToSlot( slot, MSG_SNAPSHOT, hostSnapshotDay, payload );
+            sendToSlot( slot, MSG_SNAPSHOT, hostSnapshotDay, buildSnapshotPayload( guestSlots[slot].color, names, true ) );
         }
+
+        walkLog.clear();
+        walkTick = 0;
 
         return true;
     }
 
-    WaitResult hostCollectGuestPlans()
+    void recordWalkStep( const int heroId, const int32_t from, const int32_t to )
+    {
+        if ( sessionRole != Role::HOST || from < 0 || to < 0 || from == to || heroId < 0 || heroId > 255 ) {
+            return;
+        }
+
+        WalkStep step;
+        step.tick = walkTick;
+        step.heroId = static_cast<uint8_t>( heroId );
+        step.from = from;
+        step.to = to;
+        walkLog.push_back( step );
+    }
+
+    void nextWalkRound()
+    {
+        ++walkTick;
+    }
+
+    bool isReplayingWalk()
+    {
+        return isReplaying;
+    }
+
+    ReplayScope::ReplayScope()
+    {
+        isReplaying = true;
+    }
+
+    ReplayScope::~ReplayScope()
+    {
+        isReplaying = false;
+    }
+
+    bool isAutosaveEnabled()
+    {
+        return isAutosaveOn;
+    }
+
+    void autosaveIfWanted()
+    {
+        if ( !isAutosaveOn || !isNetworkGame() ) {
+            return;
+        }
+
+        // The file is a Hot Seat save, so it can be loaded again from the menu (Load Game, Hot Seat).
+        Settings & conf = Settings::Get();
+        const int gameType = conf.GameType();
+        conf.SetGameType( Game::TYPE_HOTSEAT );
+
+        const std::string path = System::concatPath( Game::GetSaveDir(), Game::GetSaveFileBaseName() + "_online_autosave" + Game::GetSaveFileExtension( Game::TYPE_HOTSEAT ) );
+        const bool isSaved = Game::Save( path, true );
+
+        conf.SetGameType( gameType );
+
+        if ( !isSaved ) {
+            DEBUG_LOG( DBG_GAME, DBG_WARN, "online: the automatic save failed" )
+        }
+    }
+
+    WaitResult hostCollectGuestPlans( const WaitHooks & hooks )
     {
         assert( sessionRole == Role::HOST );
 
@@ -1465,11 +1849,11 @@ namespace Online
                     return text;
                 }
 
-                std::string text = _( "Waiting for %{count} player(s) to finish planning the day..." );
+                std::string text = _( "Your turn is over. Waiting for %{count} player(s) to finish planning the day...\n\nYou can look at the map, your towns and heroes meanwhile." );
                 StringReplace( text, "%{count}", std::to_string( slotsWithoutPlan( day ).size() ) );
                 return text;
             },
-            true );
+            true, hooks );
 
         if ( result != WaitResult::DONE ) {
             return result;
@@ -1517,7 +1901,7 @@ namespace Online
         lastOutgoing.clear();
     }
 
-    WaitResult guestSendPlanAndLoadNextDay()
+    WaitResult guestSendPlanAndLoadNextDay( const std::function<void( const std::vector<WalkStep> & )> & showWalk, const WaitHooks & hooks )
     {
         assert( sessionRole == Role::GUEST );
 
@@ -1535,12 +1919,17 @@ namespace Online
                     return text;
                 }
 
-                return std::string( _( "The day is being played out. Please wait..." ) );
+                return std::string( _( "Your turn is over. The day is being played out...\n\nYou can look at the map, your towns and heroes meanwhile." ) );
             },
-            false );
+            false, hooks );
 
         if ( result != WaitResult::DONE ) {
             return result;
+        }
+
+        // The walk of the day is shown on the screen before the new day replaces the game.
+        if ( showWalk && !receivedWalk.empty() ) {
+            showWalk( receivedWalk );
         }
 
         return loadSnapshotFromHost() ? WaitResult::DONE : WaitResult::PEER_LEFT;
@@ -1565,6 +1954,21 @@ namespace Online
         }
 
         Game::SetLastSaveName( "" );
+
+        // The names the game gave to heroes and towns come in the language of the host: each player sees them in his own.
+        for ( const int id : receivedDefaultNameHeroes ) {
+            if ( Heroes::isValidId( id ) ) {
+                if ( Heroes * hero = world.GetHeroes( id ); hero != nullptr ) {
+                    hero->resetToDefaultName();
+                }
+            }
+        }
+
+        for ( const auto & [index, name] : receivedDefaultNameCastles ) {
+            if ( Castle * castle = world.getCastleEntrance( Maps::GetPoint( index ) ); castle != nullptr ) {
+                castle->setNameFromOriginal( name.c_str() );
+            }
+        }
 
         guestLoadedDay = receivedSnapshotDay;
         lastOutgoing.clear();
@@ -1786,15 +2190,39 @@ namespace Online
 
         const CursorRestorer cursorRestorer( true, Cursor::POINTER );
 
-        std::unique_ptr<DialogWindow> window = std::make_unique<DialogWindow>( 440, 250, _( "Online game" ), _( "CANCEL" ) );
+        std::unique_ptr<DialogWindow> window;
 
-        // The choose state is plain text: H = host, J = join.
-        window->setBody(
-            _( "Play with friends over the internet.\n\nPress H to host a game (you get a room code).\nPress J to join a game (you type the room code).\n\nUp to six human players." ) );
+        // The choose state: HOST and JOIN inside the window, CANCEL in the corner of the screen. Every choice has a button, so a phone works too.
+        const auto showChooseWindow = [&]() {
+            window = std::make_unique<DialogWindow>( 440, 250, _( "Online game" ), _( "HOST" ), _( "JOIN" ), _( "CANCEL" ) );
+            window->setBody( _( "Play with friends over the internet.\n\nHOST: you get a room code to tell your friends.\nJOIN: you type the room code of a host.\n\nUp to six human players." ) );
+        };
+
+        showChooseWindow();
 
         resetSessionData();
 
         bool isSeatDialogDone = false;
+
+        const auto startJoining = [&]() {
+            std::string code;
+            const bool isEntered = Dialog::inputString( fheroes2::Text( _( "Join a game" ), fheroes2::FontType::normalYellow() ),
+                                                        fheroes2::Text( _( "Type the room code of the host:" ), fheroes2::FontType::normalWhite() ), code, 5,
+                                                        false, std::nullopt );
+            le.reset();
+
+            if ( !isEntered || code.empty() ) {
+                return;
+            }
+
+            state = State::JOIN;
+            sessionRole = Role::GUEST;
+            Settings::Get().SetGameType( Game::TYPE_NETWORK );
+            linkJoin( code );
+
+            window.reset();
+            window = std::make_unique<DialogWindow>( 440, 250, _( "Online game" ), nullptr, nullptr, _( "CANCEL" ) );
+        };
 
         while ( true ) {
             if ( !le.HandleEvents( true, true ) ) {
@@ -1806,34 +2234,29 @@ namespace Online
                 continue;
             }
 
-            window->button().drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( window->button().area() ) );
-            window->renderAll();
+            if ( window != nullptr ) {
+                window->updateButtons( le );
+                window->renderAll();
+            }
 
-            if ( le.MouseClickLeft( window->button().area() ) || Game::HotKeyPressEvent( Game::HotKeyEvent::DEFAULT_CANCEL ) ) {
+            if ( window != nullptr && window->hasCornerButton() && ( le.MouseClickLeft( window->cornerButton().area() ) || Game::HotKeyPressEvent( Game::HotKeyEvent::DEFAULT_CANCEL ) ) ) {
                 leaveSession( "" );
                 return fheroes2::GameMode::MAIN_MENU;
             }
 
             if ( state == State::CHOOSE ) {
-                if ( le.isKeyPressed( fheroes2::Key::KEY_H ) ) {
+                if ( window->hasMainButton() && le.MouseClickLeft( window->button().area() ) ) {
                     state = State::HOST;
                     sessionRole = Role::HOST;
                     Settings::Get().SetGameType( Game::TYPE_NETWORK );
                     linkHost();
-                }
-                else if ( le.isKeyPressed( fheroes2::Key::KEY_J ) ) {
-                    std::string code;
-                    if ( Dialog::inputString( fheroes2::Text( _( "Join a game" ), fheroes2::FontType::normalYellow() ),
-                                              fheroes2::Text( _( "Type the room code of the host:" ), fheroes2::FontType::normalWhite() ), code, 5, false,
-                                              std::nullopt )
-                         && !code.empty() ) {
-                        state = State::JOIN;
-                        sessionRole = Role::GUEST;
-                        Settings::Get().SetGameType( Game::TYPE_NETWORK );
-                        linkJoin( code );
-                    }
 
-                    le.reset();
+                    // The host's window: the START button appears when somebody has joined. The old window goes first, so it cannot paint over the new one.
+                    window.reset();
+                    window = std::make_unique<DialogWindow>( 440, 250, _( "Online game" ), _( "START" ), nullptr, _( "CANCEL" ) );
+                }
+                else if ( window->hasSecondButton() && le.MouseClickLeft( window->secondButton().area() ) ) {
+                    startJoining();
                 }
 
                 continue;
@@ -1859,17 +2282,17 @@ namespace Online
                 std::string text = _( "Your room code is\n\n" ) + linkText( false ) + "\n\n";
 
                 if ( joined == 0 ) {
-                    text += _( "Tell it to your friends. They choose \"Join\" and type it.\n\nNobody has joined yet." );
+                    text += _( "Tell it to your friends. They choose JOIN and type it.\n\nNobody has joined yet." );
                 }
                 else {
-                    std::string count = _( "Players joined: %{count} (up to 5 can join).\n\nPress ENTER to choose the map and start." );
+                    std::string count = _( "Players joined: %{count} (up to 5 can join).\n\nPress START to choose the map." );
                     StringReplace( count, "%{count}", std::to_string( joined ) );
                     text += count;
                 }
 
                 window->setBody( text );
 
-                if ( joined > 0 && Game::HotKeyPressEvent( Game::HotKeyEvent::DEFAULT_OKAY ) ) {
+                if ( joined > 0 && ( le.MouseClickLeft( window->button().area() ) || Game::HotKeyPressEvent( Game::HotKeyEvent::DEFAULT_OKAY ) ) ) {
                     // The map list is filtered for the number of human players.
                     const int humans = joined + 1;
                     return static_cast<fheroes2::GameMode>( static_cast<int>( fheroes2::GameMode::SELECT_SCENARIO_ONE_HUMAN_PLAYER ) + humans - 1 );
@@ -1899,7 +2322,7 @@ namespace Online
 
                         fheroes2::drawMainMenuScreen();
                         display.render();
-                        window = std::make_unique<DialogWindow>( 440, 250, _( "Online game" ), _( "CANCEL" ) );
+                        window = std::make_unique<DialogWindow>( 440, 250, _( "Online game" ), nullptr, nullptr, _( "CANCEL" ) );
                         window->setBody( _( "The game is starting. Please wait..." ) );
                     }
 

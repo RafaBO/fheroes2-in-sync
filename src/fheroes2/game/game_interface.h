@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "game_mode.h"
+#include "game_online.h"
 #include "interface_base.h"
 #include "interface_buttons.h"
 #include "interface_cpanel.h"
@@ -150,6 +151,14 @@ namespace Interface
 
         // Simultaneous turns: walks all given heroes together, one tile per step. Returns END_TURN or a game over state.
         fheroes2::GameMode runSimultaneousResolution( const std::vector<Heroes *> & heroes );
+
+        // Online games: shows the walk of a day (recorded by the host) as an animation. Nothing happens at the places the heroes pass.
+        void replayWalk( const std::vector<Online::WalkStep> & steps );
+
+        // Online games: while a player waits for the others the map stays on the screen. This draws it, and this answers the mouse (the player can look at
+        // the map, towns and heroes; nothing can be changed). The second returns true if the screen has to be drawn again.
+        void redrawForWaiting();
+        bool viewOnlyTick();
 
         void mouseCursorAreaClickLeft( const int32_t tileIndex ) override;
         void mouseCursorAreaPressRight( const int32_t tileIndex ) const override;

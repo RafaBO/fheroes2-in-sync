@@ -36,6 +36,10 @@ class Castle;
 
 namespace Game
 {
+    // Online games: while the player waits for the others he may look at the map, towns and heroes, but nothing may be changed.
+    bool isViewOnlyMode();
+    void setViewOnlyMode( const bool enable );
+
     enum
     {
         TYPE_MENU = 0,
