@@ -153,7 +153,8 @@ namespace Interface
         fheroes2::GameMode runSimultaneousResolution( const std::vector<Heroes *> & heroes );
 
         // Online games: shows the walk of a day (recorded by the host) as an animation. Nothing happens at the places the heroes pass.
-        void replayWalk( const std::vector<Online::WalkStep> & steps );
+        // Returns false if the player closed the game during the animation.
+        bool replayWalk( const std::vector<Online::WalkStep> & steps );
 
         // Online games: while a player waits for the others the map stays on the screen. This draws it, and this answers the mouse (the player can look at
         // the map, towns and heroes; nothing can be changed). The second returns true if the screen has to be drawn again.

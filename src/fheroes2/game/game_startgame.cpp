@@ -1079,7 +1079,7 @@ fheroes2::GameMode Interface::AdventureMap::StartGame()
                 const Online::WaitHooks waitHooks{ [this]() { redrawForWaiting(); }, [this]() { return viewOnlyTick(); } };
 
                 const Online::WaitResult waitResult
-                    = Online::guestSendPlanAndLoadNextDay( [this]( const std::vector<Online::WalkStep> & steps ) { replayWalk( steps ); }, waitHooks );
+                    = Online::guestSendPlanAndLoadNextDay( [this]( const std::vector<Online::WalkStep> & steps ) { return replayWalk( steps ); }, waitHooks );
 
                 if ( waitResult == Online::WaitResult::DONE ) {
                     Online::setReloadingForNextDay( true );
@@ -1767,10 +1767,10 @@ bool Interface::AdventureMap::viewOnlyTick()
     return isChanged;
 }
 
-void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & steps )
+bool Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & steps )
 {
     if ( steps.empty() ) {
-        return;
+        return true;
     }
 
     const Online::ReplayScope replayScope;
@@ -1798,6 +1798,11 @@ void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & 
             world.getTile( oldIndex ).setHero( nullptr );
         }
 
+        // A hero of the guest's old copy of the map may still stand on the tile (he was beaten there during the day): he goes first.
+        if ( Heroes * other = world.getTile( index ).getHero(); other != nullptr && other != &hero ) {
+            world.getTile( index ).setHero( nullptr );
+        }
+
         hero.SetIndex( index );
         world.getTile( index ).setHero( &hero );
     };
@@ -1823,7 +1828,7 @@ void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & 
             }
 
             Heroes * hero = world.GetHeroes( step->heroId );
-            if ( hero == nullptr || !hero->isActive() ) {
+            if ( hero == nullptr || !hero->isActive() || !Maps::isValidAbsIndex( step->from ) || !Maps::isValidAbsIndex( step->to ) ) {
                 continue;
             }
 
@@ -1841,7 +1846,14 @@ void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & 
                 continue;
             }
 
-            hero->GetPath().setPath( { Route::Step( step->to, step->from, direction, 100 ) } );
+            // A tile that is occupied by a hero on this copy of the map cannot be stepped on: the hero is simply there afterwards.
+            if ( Heroes * other = world.getTile( step->to ).getHero(); other != nullptr && other != hero ) {
+                placeHero( *hero, step->to );
+                continue;
+            }
+
+            // The cost of the step does not matter here (the new day replaces everything); it must not stop the hero.
+            hero->GetPath().setPath( { Route::Step( step->to, step->from, direction, 0 ) } );
             hero->SetMove( true );
 
             const bool isSeen = !world.getTile( step->from ).isFog( myColor ) || !world.getTile( step->to ).isFog( myColor );
@@ -1859,7 +1871,7 @@ void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & 
         while ( !animated.empty() ) {
             if ( !le.HandleEvents( false, true ) ) {
                 if ( Game::processExitEvent() == fheroes2::GameMode::QUIT_GAME ) {
-                    return;
+                    return false;
                 }
             }
 
@@ -1929,6 +1941,8 @@ void Interface::AdventureMap::replayWalk( const std::vector<Online::WalkStep> & 
     }
 
     Cursor::Get().SetThemes( Cursor::POINTER );
+
+    return true;
 }
 
 fheroes2::GameMode Interface::AdventureMap::HumanTurn( const bool isLoadedFromSave )

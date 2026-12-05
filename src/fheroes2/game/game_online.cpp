@@ -347,6 +347,9 @@ namespace
     bool isReplaying{ false };
     bool isAutosaveOn{ false };
 
+    // Host: the list of default names of the last snapshot, for a guest who comes back
+    std::vector<uint8_t> hostSnapshotNames;
+
     void putU32( std::vector<uint8_t> & out, const uint32_t value )
     {
         for ( int shift = 0; shift < 32; shift += 8 ) {
@@ -846,10 +849,7 @@ namespace
             }
             else if ( guest.isActive && !hostSnapshot.empty() && message.day != hostSnapshotDay ) {
                 // The guest is behind (it came back after losing its game): give it today's snapshot.
-                std::vector<uint8_t> names;
-                putU32( names, 0 );
-                putU32( names, 0 );
-                sendToSlot( slot, MSG_SNAPSHOT, hostSnapshotDay, buildSnapshotPayload( guest.color, names, false ) );
+                sendToSlot( slot, MSG_SNAPSHOT, hostSnapshotDay, buildSnapshotPayload( guest.color, hostSnapshotNames, false ) );
             }
             else if ( !seatsAreFinal ) {
                 // Somebody who joins while the colours are chosen gets the table.
@@ -891,7 +891,7 @@ namespace
                 std::vector<std::pair<int32_t, std::string>> castles;
                 std::vector<Online::WalkStep> walk;
 
-                isValid = isValid && getU32( in, pos, count ) && pos + count <= in.size();
+                isValid = isValid && getU32( in, pos, count ) && count <= in.size() - pos;
                 for ( uint32_t i = 0; isValid && i < count; ++i ) {
                     heroes.push_back( in[pos++] );
                 }
@@ -1300,6 +1300,12 @@ namespace
             pumpMessages();
 
             if ( isDone() ) {
+                // The note and the buttons are taken off the screen
+                if ( hooks.redrawScreen ) {
+                    hooks.redrawScreen();
+                    display.render();
+                }
+
                 return Online::WaitResult::DONE;
             }
 
@@ -1314,7 +1320,10 @@ namespace
                 isRedrawNeeded = true;
             }
 
-            if ( hooks.viewTick && hooks.viewTick() ) {
+            // The corner buttons come first: with a hidden interface the map covers the whole screen.
+            const bool isOverButtons = le.isMouseCursorPosInArea( leaveButton.button().area() ) || ( dropButton != nullptr && le.isMouseCursorPosInArea( dropButton->button().area() ) );
+
+            if ( !isOverButtons && hooks.viewTick && hooks.viewTick() ) {
                 isRedrawNeeded = true;
             }
 
@@ -1751,6 +1760,7 @@ namespace Online
 
         std::vector<uint8_t> names;
         appendDefaultNames( names );
+        hostSnapshotNames = names;
 
         // A guest whose link is down gets the snapshot when it comes back and says hello.
         for ( int slot = 0; slot < maxGuests; ++slot ) {
@@ -1901,7 +1911,7 @@ namespace Online
         lastOutgoing.clear();
     }
 
-    WaitResult guestSendPlanAndLoadNextDay( const std::function<void( const std::vector<WalkStep> & )> & showWalk, const WaitHooks & hooks )
+    WaitResult guestSendPlanAndLoadNextDay( const std::function<bool( const std::vector<WalkStep> & )> & showWalk, const WaitHooks & hooks )
     {
         assert( sessionRole == Role::GUEST );
 
@@ -1928,8 +1938,8 @@ namespace Online
         }
 
         // The walk of the day is shown on the screen before the new day replaces the game.
-        if ( showWalk && !receivedWalk.empty() ) {
-            showWalk( receivedWalk );
+        if ( showWalk && !receivedWalk.empty() && !showWalk( receivedWalk ) ) {
+            return WaitResult::QUIT;
         }
 
         return loadSnapshotFromHost() ? WaitResult::DONE : WaitResult::PEER_LEFT;
@@ -2027,6 +2037,13 @@ namespace Online
             hostColor = PlayerColor::NONE;
             myColor = PlayerColor::NONE;
             isReloading = false;
+            walkLog.clear();
+            walkTick = 0;
+            receivedWalk.clear();
+            receivedDefaultNameHeroes.clear();
+            receivedDefaultNameCastles.clear();
+            hostSnapshotNames.clear();
+            isAutosaveOn = false;
         }
 
         int connectedGuests()

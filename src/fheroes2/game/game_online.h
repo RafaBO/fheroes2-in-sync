@@ -135,7 +135,7 @@ namespace Online
 
     // Guest: sends the plan for the current day, waits for the host's snapshot of the next day, shows the walk of the day (through the given function) and
     // loads the snapshot. Returns DONE when a new day has been loaded.
-    WaitResult guestSendPlanAndLoadNextDay( const std::function<void( const std::vector<WalkStep> & )> & showWalk, const WaitHooks & hooks );
+    WaitResult guestSendPlanAndLoadNextDay( const std::function<bool( const std::vector<WalkStep> & )> & showWalk, const WaitHooks & hooks );
 
     // Each player may let the game save itself on his computer at the end of every turn (chosen on the colour screen). The save can be loaded as a Hot
     // Seat game.
