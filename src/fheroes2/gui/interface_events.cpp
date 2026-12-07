@@ -360,6 +360,11 @@ fheroes2::GameMode Interface::AdventureMap::EventAdventureDialog()
 
 void Interface::AdventureMap::EventViewWorld()
 {
+    if ( isTouchLayout() ) {
+        fheroes2::showStandardTextMessage( _( "View World" ), _( "The world view is not available in the phone layout yet." ), Dialog::OK );
+        return;
+    }
+
     ViewWorld::ViewWorldWindow( Settings::Get().CurrentColor(), ViewWorldMode::OnlyVisible, *this );
 }
 
@@ -437,6 +442,11 @@ fheroes2::GameMode Interface::AdventureMap::EventLoadGame() const
 
 void Interface::AdventureMap::EventPuzzleMaps() const
 {
+    if ( isTouchLayout() ) {
+        fheroes2::showStandardTextMessage( _( "Puzzle" ), _( "The puzzle map is not available in the phone layout yet." ), Dialog::OK );
+        return;
+    }
+
     world.GetKingdom( Settings::Get().CurrentColor() ).PuzzleMaps().ShowMapsDialog();
 }
 

@@ -151,6 +151,8 @@ void Interface::ButtonsPanel::SetPos( int32_t x, int32_t y )
         BorderWindow::SetPosition( x, y, 144, 288 );
     }
     else {
+        // (The panel may have been the tall phone one before.)
+        BorderWindow::SetPosition( x, y, 144, 72 );
         BorderWindow::SetPosition( x, y );
     }
 

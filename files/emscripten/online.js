@@ -72,10 +72,12 @@
 
     // Says in plain words how the two devices are linked (shown in the lobby, useful when a link does not come up).
     function describeLink(conn) {
+        const gen = net._gen;
         try {
             const pc = conn.peerConnection;
             if (!pc || !pc.getStats) return;
             pc.getStats().then(stats => {
+                if (gen !== net._gen) return;
                 let pair = null;
                 const candidates = {};
                 stats.forEach(r => {
@@ -94,10 +96,12 @@
 
     // Writes the state of the network negotiation of one link into the status text.
     function watchLink(conn, who) {
+        const gen = net._gen;
         try {
             const pc = conn.peerConnection;
             if (!pc) return;
             pc.addEventListener('iceconnectionstatechange', () => {
+                if (gen !== net._gen) return;
                 const state = pc.iceConnectionState;
                 if (state === 'checking') net.detail = who + ': looking for a network path between the two devices...';
                 else if (state === 'failed') net.detail = who + ': no network path found. A relay (TURN) server is probably needed: see turn-config.js.';
@@ -450,6 +454,7 @@
         net._rx = [];
         net._guestPartial.clear();
         net.state = 'idle';
+        net.detail = '';
         net.role = role || '';
         net.code = '';
         net.error = '';
@@ -497,12 +502,12 @@
                 if (err.type === 'peer-unavailable') {
                     if (net._everConnected) { scheduleRejoin(); return; }
                     // The matchmaking server may need a moment to learn about a new room: look a few more times before giving up.
-                    if (++lookups < 4) {
+                    if (++lookups < 3) {
                         net.detail = 'The room "' + net.code + '" is not known yet. Looking again (' + lookups + ')...';
-                        setTimeout(() => { if (gen === net._gen && net.state !== 'connected') connectToHost(); }, 2500);
+                        net._rejoinTimer = setTimeout(() => { if (gen === net._gen && net.state !== 'connected' && net.state !== 'idle' && net.state !== 'error') connectToHost(); }, 2500);
                         return;
                     }
-                    fail('No room with the code "' + net.code + '" is known to the matchmaking server. Check the code (small letters and digits), and that the host still has the lobby open.');
+                    fail('No room with the code "' + net.code + '" is known to the matchmaking server. Check the code (small letters and digits), that the host still has the lobby open, and that both players use the same release of the game.');
                     return;
                 }
                 if (net.state === 'starting' || net.state === 'connecting') fail('Online error: ' + err.type);

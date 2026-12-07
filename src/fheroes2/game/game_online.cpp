@@ -2310,6 +2310,7 @@ namespace Online
                     std::string count = _( "Players joined: %{count} (up to 5 can join).\n\nPress START to choose the map." );
                     StringReplace( count, "%{count}", std::to_string( joined ) );
                     text += count;
+                    text += "\n" + linkText( 2 );
                 }
 
                 window->setBody( text );
@@ -2325,7 +2326,7 @@ namespace Online
                     window->setBody( std::string( _( "Connecting..." ) ) + "\n\n" + linkText( 2 ) );
                 }
                 else if ( link == Link::CONNECTED ) {
-                    window->setBody( _( "Connected. Waiting for the host to choose the map..." ) );
+                    window->setBody( std::string( _( "Connected. Waiting for the host to choose the map..." ) ) + "\n\n" + linkText( 2 ) );
 
                     if ( seatTableReceived && !isSeatDialogDone && receivedSnapshotDay == 0 ) {
                         // The host has chosen the map: everybody chooses a colour and faction.

@@ -73,19 +73,26 @@ void Interface::AdventureMap::reset()
     Settings & conf = Settings::Get();
     _isCurrentInterfaceEvil = conf.isEvilInterfaceEnabled();
     const bool isTouch = isTouchLayout();
+
+    if ( isTouch && conf.isHideInterfaceEnabled() ) {
+        // The phone layout has fixed panels: the "hide interface" mode (floating panels) is switched off for it.
+        conf.setHideInterface( false );
+    }
+
     const bool isHideInterface = conf.isHideInterfaceEnabled() && !isTouch;
 
     if ( isTouch ) {
-        // Phone layout: minimap and lists on the left, day and big buttons on the right, the map in the middle.
+        // Phone layout. Left: the minimap, the lists of heroes and towns, and under them the day and the resources. Right: the original buttons, twice as
+        // big, in the middle of the column (the leather of the column is above and below them). The map is between the two.
         const int32_t margin = 3;
 
         _radar.SetPos( margin, margin );
         _iconsPanel.SetPos( margin, _radar.GetArea().y + _radar.GetArea().height + 2 * margin );
+        _statusPanel.SetPos( margin, _iconsPanel.GetArea().y + _iconsPanel.GetArea().height + 2 * margin );
 
         const int32_t rightX = display.width() - fheroes2::radarWidthPx - margin;
-        // The big buttons first, the day and the information under them (that panel takes the rest of the height).
-        _buttonsPanel.SetPos( rightX, margin );
-        _statusPanel.SetPos( rightX, _buttonsPanel.GetArea().y + _buttonsPanel.GetArea().height + 2 * margin );
+        constexpr int32_t buttonsHeight = 288;
+        _buttonsPanel.SetPos( rightX, std::max( margin, ( display.height() - buttonsHeight ) / 2 ) );
     }
     else if ( isHideInterface ) {
         conf.SetShowControlPanel( true );
