@@ -60,6 +60,12 @@ namespace Interface
     Heroes * GetFocusHeroes();
     int GetFocusType();
 
+    // The layout for a phone in landscape: the minimap and the lists of heroes and towns on the left of the map, the day and the big buttons on the right.
+    bool isTouchLayout();
+
+    // Width of the column on each side of the map in that layout.
+    constexpr int32_t touchSideColumnPx = 150;
+
     class AdventureMap final : public BaseInterface
     {
     public:

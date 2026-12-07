@@ -1184,7 +1184,17 @@ namespace
 
             const std::vector<fheroes2::ResolutionInfo> resolutions = getAvailableResolutions();
             assert( !resolutions.empty() );
-            if ( !resolutions.empty() ) {
+
+#if defined( __EMSCRIPTEN__ )
+            // A phone in landscape is wider than 4:3 and lower than 480 pixels in the browser, which the list of screen modes cannot express:
+            // the page asks for a game size with the shape of the screen (480 pixels high) and the exact window size, and gets it.
+            const bool isCustomShape = resolutionInfo.gameHeight == fheroes2::Display::DEFAULT_HEIGHT && resolutionInfo.gameWidth > fheroes2::Display::DEFAULT_WIDTH
+                                       && resolutionInfo.screenWidth > 0 && resolutionInfo.screenHeight > 0;
+#else
+            const bool isCustomShape = false;
+#endif
+
+            if ( !resolutions.empty() && !isCustomShape ) {
                 resolutionInfo = GetNearestResolution( resolutionInfo, resolutions );
             }
 

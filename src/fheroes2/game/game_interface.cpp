@@ -44,6 +44,7 @@
 #include "math_base.h"
 #include "screen.h"
 #include "settings.h"
+#include "system.h"
 #include "ui_button.h"
 #include "ui_constants.h"
 #include "ui_tool.h"
@@ -60,15 +61,33 @@ Interface::AdventureMap::AdventureMap()
     AdventureMap::reset();
 }
 
+bool Interface::isTouchLayout()
+{
+    return System::isTouchLayoutWanted() && fheroes2::Display::instance().width() >= 800;
+}
+
 void Interface::AdventureMap::reset()
 {
     const fheroes2::Display & display = fheroes2::Display::instance();
 
     Settings & conf = Settings::Get();
     _isCurrentInterfaceEvil = conf.isEvilInterfaceEnabled();
-    const bool isHideInterface = conf.isHideInterfaceEnabled();
+    const bool isTouch = isTouchLayout();
+    const bool isHideInterface = conf.isHideInterfaceEnabled() && !isTouch;
 
-    if ( isHideInterface ) {
+    if ( isTouch ) {
+        // Phone layout: minimap and lists on the left, day and big buttons on the right, the map in the middle.
+        const int32_t margin = 3;
+
+        _radar.SetPos( margin, margin );
+        _iconsPanel.SetPos( margin, _radar.GetArea().y + _radar.GetArea().height + 2 * margin );
+
+        const int32_t rightX = display.width() - fheroes2::radarWidthPx - margin;
+        // The big buttons first, the day and the information under them (that panel takes the rest of the height).
+        _buttonsPanel.SetPos( rightX, margin );
+        _statusPanel.SetPos( rightX, _buttonsPanel.GetArea().y + _buttonsPanel.GetArea().height + 2 * margin );
+    }
+    else if ( isHideInterface ) {
         conf.SetShowControlPanel( true );
 
         _controlPanel.SetPos( display.width() - _controlPanel.GetArea().width - fheroes2::borderWidthPx, 0 );
@@ -106,7 +125,12 @@ void Interface::AdventureMap::reset()
     const fheroes2::Point prevCenter = _gameArea.getCurrentCenterInPixels();
     const fheroes2::Rect prevRoi = _gameArea.GetROI();
 
-    _gameArea.generate( { display.width(), display.height() }, isHideInterface );
+    if ( isTouch ) {
+        _gameArea.SetAreaPosition( touchSideColumnPx, 0, display.width() - 2 * touchSideColumnPx, display.height() );
+    }
+    else {
+        _gameArea.generate( { display.width(), display.height() }, isHideInterface );
+    }
 
     const fheroes2::Rect newRoi = _gameArea.GetROI();
 
@@ -129,8 +153,29 @@ void Interface::AdventureMap::redraw( const uint32_t force )
 
     const Settings & conf = Settings::Get();
 
-    const uint32_t combinedRedraw = _redraw | force;
-    const bool hideInterface = conf.isHideInterfaceEnabled();
+    uint32_t combinedRedraw = _redraw | force;
+    const bool isTouch = isTouchLayout();
+    const bool hideInterface = conf.isHideInterfaceEnabled() && !isTouch;
+
+    if ( isTouch && ( combinedRedraw & REDRAW_BORDER ) ) {
+        // The columns beside the map are painted first, everything that stands on them is drawn again on top.
+        fheroes2::Display & display = fheroes2::Display::instance();
+        const fheroes2::Sprite & stone = Assets::getImage( conf.isEvilInterfaceEnabled() ? ICN::STONEBAK_EVIL : ICN::STONEBAK, 0 );
+
+        const auto paintColumn = [&display, &stone]( const int32_t x ) {
+            for ( int32_t y = 0; y < display.height(); y += stone.height() ) {
+                fheroes2::Copy( stone, 0, 0, display, x, y, std::min( touchSideColumnPx, stone.width() ), std::min( stone.height(), display.height() - y ) );
+            }
+        };
+
+        paintColumn( 0 );
+        paintColumn( display.width() - touchSideColumnPx );
+
+        fheroes2::Fill( display, touchSideColumnPx - 2, 0, 2, display.height(), 0 );
+        fheroes2::Fill( display, display.width() - touchSideColumnPx, 0, 2, display.height(), 0 );
+
+        combinedRedraw |= REDRAW_RADAR | REDRAW_ICONS | REDRAW_BUTTONS | REDRAW_STATUS | REDRAW_GAMEAREA;
+    }
 
     if ( combinedRedraw & REDRAW_GAMEAREA ) {
         if ( !conf.IsGameType( Game::TYPE_AUTO_PLAYTEST ) || fheroes2::AutoPlaytest::instance().isAnimationEnabled() ) {
@@ -165,7 +210,7 @@ void Interface::AdventureMap::redraw( const uint32_t force )
         _statusPanel._redraw();
     }
 
-    if ( combinedRedraw & REDRAW_BORDER ) {
+    if ( ( combinedRedraw & REDRAW_BORDER ) && !isTouch ) {
         GameBorderRedraw( false );
     }
 

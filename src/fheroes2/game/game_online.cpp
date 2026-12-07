@@ -158,13 +158,17 @@ namespace
         EM_ASM( { if ( typeof window.fhNet !== 'undefined' ) window.fhNet.dropSlot( $0 ); }, slot );
     }
 
-    std::string linkText( const bool wantError )
+    // mode: 0 the room code, 1 the error text, 2 one line about what the network is doing
+    std::string linkText( const int mode )
     {
         const int length = EM_ASM_INT( {
-            var value = ( typeof window.fhNet !== 'undefined' ) ? ( $0 ? window.fhNet.error : window.fhNet.code ) : '';
+            var value = '';
+            if ( typeof window.fhNet !== 'undefined' ) {
+                value = ( $0 == 1 ) ? window.fhNet.error : ( ( $0 == 2 ) ? window.fhNet.detail : window.fhNet.code );
+            }
             window.fhNetTmp = String( value );
             return window.fhNetTmp.length;
-        }, wantError ? 1 : 0 );
+        }, mode );
 
         std::string result;
         for ( int i = 0; i < length; ++i ) {
@@ -232,7 +236,7 @@ namespace
     void linkLockJoins() {}
     void linkDropSlot( const int ) {}
 
-    std::string linkText( const bool )
+    std::string linkText( const int )
     {
         return {};
     }
@@ -2284,13 +2288,13 @@ namespace Online
             const Link link = linkState();
 
             if ( link == Link::FAILED ) {
-                window->setBody( linkText( true ) + "\n\n" + _( "Press CANCEL to go back." ) );
+                window->setBody( linkText( 1 ) + "\n\n" + _( "Press CANCEL to go back." ) );
                 continue;
             }
 
             if ( state == State::HOST ) {
                 if ( link == Link::STARTING ) {
-                    window->setBody( _( "Connecting to the free matchmaking service..." ) );
+                    window->setBody( std::string( _( "Connecting to the free matchmaking service..." ) ) + "\n\n" + linkText( 2 ) );
                     continue;
                 }
 
@@ -2300,6 +2304,7 @@ namespace Online
 
                 if ( joined == 0 ) {
                     text += _( "Tell it to your friends. They choose JOIN and type it.\n\nNobody has joined yet." );
+                    text += "\n" + linkText( 2 );
                 }
                 else {
                     std::string count = _( "Players joined: %{count} (up to 5 can join).\n\nPress START to choose the map." );
@@ -2317,7 +2322,7 @@ namespace Online
             }
             else {
                 if ( link == Link::STARTING || link == Link::CONNECTING ) {
-                    window->setBody( _( "Connecting..." ) );
+                    window->setBody( std::string( _( "Connecting..." ) ) + "\n\n" + linkText( 2 ) );
                 }
                 else if ( link == Link::CONNECTED ) {
                     window->setBody( _( "Connected. Waiting for the host to choose the map..." ) );

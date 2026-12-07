@@ -38,6 +38,9 @@ namespace System
 
     bool isVirtualKeyboardSupported();
 
+    // Browser build: true on a touch device held in landscape (or when the page address has ?touch=1). The game then uses the phone layout.
+    bool isTouchLayoutWanted();
+
     // Returns true if target platform supports shell-level globbing (Unix-like platforms with POSIX-compatible shells).
     // Otherwise returns false, which means that app need to resolve wildcard patterns itself (for example, on Windows).
     bool isShellLevelGlobbingSupported();

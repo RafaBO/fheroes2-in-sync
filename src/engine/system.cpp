@@ -292,6 +292,23 @@ bool System::isVirtualKeyboardSupported()
 #endif
 }
 
+bool System::isTouchLayoutWanted()
+{
+#if defined( __EMSCRIPTEN__ )
+    // Decided once, when the game starts: turning the phone later must not change the layout under the game.
+    static const bool isWanted = EM_ASM_INT( {
+        var query = new URLSearchParams( location.search ).get( 'touch' );
+        if ( query === '1' ) return 1;
+        if ( query === '0' ) return 0;
+        return ( ( ( 'ontouchstart' in window ) || ( navigator.maxTouchPoints > 0 ) ) && window.innerWidth > window.innerHeight ) ? 1 : 0;
+    } ) != 0;
+
+    return isWanted;
+#else
+    return false;
+#endif
+}
+
 bool System::isShellLevelGlobbingSupported()
 {
 #if defined( _WIN32 )

@@ -55,6 +55,11 @@
 #include "version.h"
 #include "zzlib.h"
 
+#if defined( __EMSCRIPTEN__ )
+#include <algorithm>
+#include <emscripten.h>
+#endif
+
 namespace fheroes2
 {
     class Image;
@@ -87,6 +92,19 @@ namespace
                     }
                 }
             }
+
+#if defined( __EMSCRIPTEN__ )
+            if ( System::isTouchLayoutWanted() ) {
+                // The game is drawn 480 pixels high and as wide as the shape of the screen needs: the whole screen is used and the buttons are big.
+                const int32_t screenWidth = EM_ASM_INT( { return Math.round( window.innerWidth ); } );
+                const int32_t screenHeight = EM_ASM_INT( { return Math.round( window.innerHeight ); } );
+
+                if ( screenWidth >= 640 && screenHeight >= 200 && screenWidth > screenHeight ) {
+                    const int32_t gameWidth = std::clamp( screenWidth * fheroes2::Display::DEFAULT_HEIGHT / screenHeight, 800, 1400 ) & ~1;
+                    bestResolution = fheroes2::ResolutionInfo( gameWidth, fheroes2::Display::DEFAULT_HEIGHT, screenWidth, screenHeight );
+                }
+            }
+#endif
 
             auto & engine = fheroes2::engine();
             if ( engine.isFullScreen() != conf.FullScreen() ) {

@@ -27,6 +27,7 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
+#include <utility>
 #include <cassert>
 
 #include "dialog.h"
@@ -143,7 +144,15 @@ void Interface::ButtonsPanel::setRedraw() const
 
 void Interface::ButtonsPanel::SetPos( int32_t x, int32_t y )
 {
-    BorderWindow::SetPosition( x, y );
+    _isTouchLayout = Interface::isTouchLayout();
+
+    if ( _isTouchLayout ) {
+        // Eight buttons of 36 x 36 pixels in two columns, shown twice as big
+        BorderWindow::SetPosition( x, y, 144, 288 );
+    }
+    else {
+        BorderWindow::SetPosition( x, y );
+    }
 
     const int icnbtn = Settings::Get().isEvilInterfaceEnabled() ? ICN::ADVEBTNS : ICN::ADVBTNS;
 
@@ -164,6 +173,28 @@ void Interface::ButtonsPanel::SetPos( int32_t x, int32_t y )
 void Interface::ButtonsPanel::_applyLayout()
 {
     _isSimultaneousLayout = isSimultaneousPlanning();
+
+    if ( _isTouchLayout ) {
+        // The buttons are drawn on a small picture (36 pixels per button), which is then drawn twice as big; the rectangles are those on the screen.
+        const std::array<std::pair<fheroes2::Button *, fheroes2::Rect *>, 8> slots{ { { &_buttonEndTurn, &_endTurnRect },
+                                                                                       { &_buttonNextHero, &_nextHeroRect },
+                                                                                       { &_buttonHeroMovement, &_heroMovementRect },
+                                                                                       { &_buttonFile, &_fileRect },
+                                                                                       { &_buttonKingdom, &_kingdomRect },
+                                                                                       { &_buttonSpell, &_spellRect },
+                                                                                       { &_buttonAdventure, &_adventureRect },
+                                                                                       { &_buttonSystem, &_systemRect } } };
+
+        for ( size_t i = 0; i < slots.size(); ++i ) {
+            const int32_t column = static_cast<int32_t>( i % 2 );
+            const int32_t row = static_cast<int32_t>( i / 2 );
+
+            slots[i].first->setPosition( column * 36, row * 36 );
+            *slots[i].second = { GetArea().x + column * 72, GetArea().y + row * 72, 72, 72 };
+        }
+
+        return;
+    }
 
     int32_t x = GetArea().x;
     int32_t y = GetArea().y;
@@ -243,6 +274,11 @@ void Interface::ButtonsPanel::_redraw()
 
     _setButtonStatus();
 
+    if ( _isTouchLayout ) {
+        _redrawTouch();
+        return;
+    }
+
     _buttonNextHero.draw();
     _buttonHeroMovement.draw();
 
@@ -272,6 +308,46 @@ void Interface::ButtonsPanel::_redraw()
     }
 
     _buttonSystem.draw();
+}
+
+void Interface::ButtonsPanel::_redrawTouch()
+{
+    const Settings & conf = Settings::Get();
+    const bool isEvilInterface = conf.isEvilInterfaceEnabled();
+
+    fheroes2::Image small( 72, 144 );
+    small.reset();
+
+    _buttonNextHero.draw( small );
+    _buttonHeroMovement.draw( small );
+
+    if ( isSimultaneousPlanning() ) {
+        const bool isPressed = _buttonHeroMovement.isEnabled() && _buttonHeroMovement.isPressed();
+        const fheroes2::Sprite undoButton
+            = makeUndoButton( Assets::getImage( isEvilInterface ? ICN::ADVEBTNS : ICN::ADVBTNS, isPressed ? 3 : 2 ), isPressed ? 1 : 0, isEvilInterface );
+
+        fheroes2::Blit( undoButton, small, 0, 36 );
+    }
+
+    _buttonKingdom.draw( small );
+    _buttonSpell.draw( small );
+    _buttonEndTurn.draw( small );
+    _buttonAdventure.draw( small );
+    _buttonFile.draw( small );
+
+    if ( isSimultaneousPlanning() ) {
+        const bool isPressed = _buttonFile.isEnabled() && _buttonFile.isPressed();
+        const fheroes2::Sprite holdButton = makeHoldButton( Assets::getImage( isEvilInterface ? ICN::ADVEBTNS : ICN::ADVBTNS, isPressed ? 13 : 12 ), isPressed ? 1 : 0, isEvilInterface );
+
+        fheroes2::Blit( holdButton, small, 36, 36 );
+    }
+
+    _buttonSystem.draw( small );
+
+    fheroes2::Image big( 144, 288 );
+    fheroes2::Resize( small, big );
+
+    fheroes2::Blit( big, fheroes2::Display::instance(), GetArea().x, GetArea().y );
 }
 
 fheroes2::GameMode Interface::ButtonsPanel::queueEventProcessing()

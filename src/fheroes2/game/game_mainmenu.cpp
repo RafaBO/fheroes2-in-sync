@@ -289,13 +289,16 @@ fheroes2::GameMode Game::MainMenu( const bool isFirstGameRun )
             }
 
             // Handheld devices should use the minimal game's resolution. Users on handheld devices aren't asked to choose resolution.
-            if ( !System::isHandheldDevice() ) {
+            // (The phone layout in the browser sets its own resolution too.)
+            const bool isResolutionChosenByGame = System::isHandheldDevice() || System::isTouchLayoutWanted();
+
+            if ( !isResolutionChosenByGame ) {
                 body += _( "\n\nBefore starting the game, please select a game resolution." );
             }
 
             fheroes2::showStandardTextMessage( _( "Greetings!" ), std::move( body ), Dialog::OK );
 
-            if ( !System::isHandheldDevice() && Dialog::SelectResolution() ) {
+            if ( !isResolutionChosenByGame && Dialog::SelectResolution() ) {
                 fheroes2::drawMainMenuScreen();
             }
         }

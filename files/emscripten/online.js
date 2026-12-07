@@ -8,7 +8,9 @@
         'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'
     ];
     const ID_PREFIX = 'fh2sync-';
-    const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+    // Both sides must run the same version of this file: a different number means the pages come from different builds.
+    const PROTOCOL_VERSION = 3;
     const MAX_GUESTS = 5;
     const CHUNK_SIZE = 16000;
     const PING_EVERY_MS = 2000;
@@ -24,6 +26,7 @@
     const FRAME_DATA = 1;
     const FRAME_HELLO = 2;
     const FRAME_REFUSED = 3;
+    // Refusal reasons (second byte of a refusal frame): 1 room full or game started, 2 already connected, 3 different version
 
     function makeClientId() {
         try {
@@ -38,12 +41,79 @@
         return id;
     }
 
+    // STUN servers tell a device how it looks from the internet. They are enough when both players are on the same Wi-Fi or behind simple routers.
+    // A phone on mobile data usually needs a TURN relay as well: the free public ones of the PeerJS project are often down, so own servers can be
+    // added in turn-config.js (window.FH_ICE_SERVERS = [{ urls, username, credential }]) or a Metered account (window.FH_METERED = { app, apiKey }).
+    function baseIceServers() {
+        const servers = [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+            { urls: 'stun:stun.cloudflare.com:3478' },
+            { urls: 'stun:global.stun.twilio.com:3478' },
+            { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+        ];
+        if (Array.isArray(window.FH_ICE_SERVERS)) servers.push(...window.FH_ICE_SERVERS);
+        return servers;
+    }
+
+    // Calls back with the list of servers; with a Metered account the relay credentials are fetched first.
+    function getIceServers(done) {
+        const servers = baseIceServers();
+        const metered = window.FH_METERED;
+        if (!metered || !metered.app || !metered.apiKey) return done(servers);
+        let finished = false;
+        const finish = list => { if (!finished) { finished = true; done(list); } };
+        setTimeout(() => finish(servers), 4000);
+        fetch('https://' + metered.app + '.metered.live/api/v1/turn/credentials?apiKey=' + encodeURIComponent(metered.apiKey))
+            .then(r => r.json())
+            .then(list => finish(Array.isArray(list) ? servers.concat(list) : servers))
+            .catch(() => finish(servers));
+    }
+
+    // Says in plain words how the two devices are linked (shown in the lobby, useful when a link does not come up).
+    function describeLink(conn) {
+        try {
+            const pc = conn.peerConnection;
+            if (!pc || !pc.getStats) return;
+            pc.getStats().then(stats => {
+                let pair = null;
+                const candidates = {};
+                stats.forEach(r => {
+                    if (r.type === 'local-candidate' || r.type === 'remote-candidate') candidates[r.id] = r;
+                    if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+                    if (!pair && r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded') pair = r;
+                });
+                if (!pair) return;
+                const local = candidates[pair.localCandidateId];
+                const remote = candidates[pair.remoteCandidateId];
+                const types = [local && local.candidateType, remote && remote.candidateType];
+                net.detail = types.includes('relay') ? 'Linked through a relay server.' : 'Linked directly (' + types.filter(Boolean).join(' / ') + ').';
+            });
+        } catch (e) { /* diagnostics only */ }
+    }
+
+    // Writes the state of the network negotiation of one link into the status text.
+    function watchLink(conn, who) {
+        try {
+            const pc = conn.peerConnection;
+            if (!pc) return;
+            pc.addEventListener('iceconnectionstatechange', () => {
+                const state = pc.iceConnectionState;
+                if (state === 'checking') net.detail = who + ': looking for a network path between the two devices...';
+                else if (state === 'failed') net.detail = who + ': no network path found. A relay (TURN) server is probably needed: see turn-config.js.';
+                else if (state === 'disconnected') net.detail = who + ': the link is unstable...';
+            });
+        } catch (e) { /* diagnostics only */ }
+    }
+
     const net = {
         // Host: idle | starting | waiting (room open) | error.   Guest: idle | starting | connecting | connected | lost | error
         state: 'idle',
         role: '',
         code: '',
         error: '',
+        // One line about what is happening on the network, for the lobby
+        detail: '',
         connects: 0, // guest: how often the link came up; the game re-sends its last message when this changes
         clientId: makeClientId(),
         _peer: null,
@@ -202,7 +272,8 @@
         };
 
         const introduce = frame => {
-            const clientId = new TextDecoder().decode(frame.subarray(1)).slice(0, 32);
+            if (frame[1] !== PROTOCOL_VERSION) return refuse(3);
+            const clientId = new TextDecoder().decode(frame.subarray(2)).slice(0, 32);
             if (!clientId) return refuse();
             let index = net._slots.findIndex(slot => slot.clientId === clientId);
             if (index >= 0) {
@@ -229,9 +300,13 @@
             slot.partial.clear();
             slotIndex = index;
             introduced = true;
+            net.detail = 'A player is linked.';
+            describeLink(conn);
             startHeartbeat();
         };
 
+        net.detail = 'A player is connecting...';
+        watchLink(conn, 'Player');
         const opened = () => {
             setTimeout(() => { if (gen === net._gen && !introduced) { try { conn.close(); } catch (e) { /* ignore */ } } }, INTRO_TIMEOUT_MS);
         };
@@ -255,19 +330,20 @@
         if (conn.open) opened();
     }
 
-    function openHostPeer(attempt) {
+    function openHostPeer(attempt, iceServers) {
         const gen = net._gen;
         net.code = randomCode();
-        const peer = new Peer(ID_PREFIX + net.code);
+        net.detail = 'Connecting to the matchmaking server...';
+        const peer = new Peer(ID_PREFIX + net.code, { config: { iceServers, sdpSemantics: 'unified-plan' } });
         net._peer = peer;
-        peer.on('open', () => { if (gen === net._gen && net.state === 'starting') net.state = 'waiting'; });
+        peer.on('open', () => { if (gen === net._gen && net.state === 'starting') { net.state = 'waiting'; net.detail = 'The matchmaking server knows your room. Waiting for players.'; } });
         peer.on('connection', conn => { if (gen === net._gen) hostAccept(conn); });
         peer.on('disconnected', () => { if (gen === net._gen && !peer.destroyed) { try { peer.reconnect(); } catch (e) { /* retry on next event */ } } });
         peer.on('error', err => {
             if (gen !== net._gen) return;
             if (err.type === 'unavailable-id' && attempt < 5) {
                 try { peer.destroy(); } catch (e) { /* ignore */ }
-                openHostPeer(attempt + 1);
+                openHostPeer(attempt + 1, iceServers);
                 return;
             }
             if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'socket-closed') {
@@ -301,12 +377,15 @@
             net._everConnected = true;
             net.state = 'connected';
             net.connects++;
+            net.detail = 'Linked to the host.';
+            describeLink(conn);
             startHeartbeat();
             try {
                 const id = new TextEncoder().encode(net.clientId);
-                const frame = new Uint8Array(1 + id.length);
+                const frame = new Uint8Array(2 + id.length);
                 frame[0] = FRAME_HELLO;
-                frame.set(id, 1);
+                frame[1] = PROTOCOL_VERSION;
+                frame.set(id, 2);
                 conn.send(frame);
             } catch (e) { guestLinkLost(); }
         };
@@ -322,7 +401,9 @@
                 net._guestConn = null;
                 fail(frame[1] === 2
                     ? 'You are already connected to this room from another window of this browser.'
-                    : 'The host did not accept you: the room is full, the game has already started, or you were taken out of the game.');
+                    : frame[1] === 3
+                        ? 'The host runs a different version of the game. Both players must open the same release (reload the page, or use the same ZIP).'
+                        : 'The host did not accept you: the room is full, the game has already started, or you were taken out of the game.');
             }
         });
         conn.on('close', () => { if (gen === net._gen && conn === net._guestConn) guestLinkLost(); });
@@ -335,13 +416,14 @@
         if (!net._peer || net._peer.destroyed) return;
         if (net._peer.disconnected) { try { net._peer.reconnect(); } catch (e) { /* retry later */ } }
         const conn = net._peer.connect(ID_PREFIX + net.code, { reliable: true, serialization: 'raw' });
+        watchLink(conn, 'Host');
         guestAttach(conn);
         clearTimeout(net._joinTimer);
         net._joinTimer = setTimeout(() => {
             if (gen !== net._gen || net.state === 'connected') return;
             try { conn.close(); } catch (e) { /* ignore */ }
             if (net._everConnected) scheduleRejoin();
-            else fail('Nobody answered for this room code.');
+            else fail('The room was found, but no network path to the host could be set up (' + (net.detail || 'no details') + ').');
         }, JOIN_TIMEOUT_MS);
     }
 
@@ -385,34 +467,46 @@
         loadPeerLibrary(ok => {
             if (hostGen !== net._gen || net.role !== 'host' || net.state !== 'starting') return;
             if (!ok) return fail('Could not load the online play library. Check the internet connection.');
-            openHostPeer(0);
+            getIceServers(servers => { if (hostGen === net._gen && net.state === 'starting') openHostPeer(0, servers); });
         });
     };
 
     net.join = function (code) {
         reset('guest');
         net.state = 'starting';
-        net.code = String(code || '').trim().toUpperCase();
+        net.code = String(code || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
         const gen = net._gen;
         loadPeerLibrary(ok => {
             if (gen !== net._gen) return;
             if (!ok) return fail('Could not load the online play library. Check the internet connection.');
-            const peer = new Peer();
+            net.detail = 'Connecting to the matchmaking server...';
+            getIceServers(servers => {
+            if (gen !== net._gen) return;
+            const peer = new Peer({ config: { iceServers: servers, sdpSemantics: 'unified-plan' } });
             net._peer = peer;
+            let lookups = 0;
             peer.on('open', () => {
                 if (gen !== net._gen) return;
                 net.state = 'connecting';
+                net.detail = 'Matchmaking server reached. Looking for the room "' + net.code + '"...';
                 connectToHost();
             });
             peer.on('disconnected', () => { if (gen === net._gen && !peer.destroyed) { try { peer.reconnect(); } catch (e) { /* retry on next event */ } } });
             peer.on('error', err => {
                 if (gen !== net._gen) return;
                 if (err.type === 'peer-unavailable') {
-                    if (net._everConnected) scheduleRejoin();
-                    else fail('No room with that code. Check the code and try again.');
+                    if (net._everConnected) { scheduleRejoin(); return; }
+                    // The matchmaking server may need a moment to learn about a new room: look a few more times before giving up.
+                    if (++lookups < 4) {
+                        net.detail = 'The room "' + net.code + '" is not known yet. Looking again (' + lookups + ')...';
+                        setTimeout(() => { if (gen === net._gen && net.state !== 'connected') connectToHost(); }, 2500);
+                        return;
+                    }
+                    fail('No room with the code "' + net.code + '" is known to the matchmaking server. Check the code (small letters and digits), and that the host still has the lobby open.');
                     return;
                 }
                 if (net.state === 'starting' || net.state === 'connecting') fail('Online error: ' + err.type);
+            });
             });
         });
     };

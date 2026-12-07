@@ -63,10 +63,13 @@ namespace Interface
     private:
         void _setButtonStatus();
         void _applyLayout();
+        void _redrawTouch();
 
         AdventureMap & _interface;
 
         bool _isSimultaneousLayout{ false };
+        // Phone layout: the eight buttons stand in two columns, drawn twice as big
+        bool _isTouchLayout{ false };
 
         fheroes2::Button _buttonNextHero;
         fheroes2::Button _buttonHeroMovement;
