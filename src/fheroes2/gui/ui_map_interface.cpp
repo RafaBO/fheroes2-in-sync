@@ -41,14 +41,14 @@ namespace Interface
         // If this assertion blows up then you are trying to render a window bigger than the interface area.
         assert( interfaceArea.width >= windowSize.width && interfaceArea.height >= windowSize.height );
 
-        fheroes2::Point windowsPos{ ( ( mousePos.x - fheroes2::borderWidthPx ) / fheroes2::tileWidthPx ) * fheroes2::tileWidthPx + fheroes2::tileWidthPx
+        fheroes2::Point windowsPos{ ( ( mousePos.x - interfaceArea.x ) / fheroes2::tileWidthPx ) * fheroes2::tileWidthPx + fheroes2::tileWidthPx
                                         - ( windowSize.width / 2 ),
-                                    ( ( mousePos.y - fheroes2::borderWidthPx ) / fheroes2::tileWidthPx ) * fheroes2::tileWidthPx + fheroes2::tileWidthPx
+                                    ( ( mousePos.y - interfaceArea.y ) / fheroes2::tileWidthPx ) * fheroes2::tileWidthPx + fheroes2::tileWidthPx
                                         - ( windowSize.height / 2 ) };
 
         // Clamp area to the edges of the area.
-        windowsPos.x = std::clamp<int32_t>( windowsPos.x, fheroes2::borderWidthPx, ( interfaceArea.width - windowSize.width ) + fheroes2::borderWidthPx );
-        windowsPos.y = std::clamp<int32_t>( windowsPos.y, fheroes2::borderWidthPx, ( interfaceArea.height - windowSize.height ) + fheroes2::borderWidthPx );
+        windowsPos.x = std::clamp<int32_t>( windowsPos.x, interfaceArea.x, ( interfaceArea.width - windowSize.width ) + interfaceArea.x );
+        windowsPos.y = std::clamp<int32_t>( windowsPos.y, interfaceArea.y, ( interfaceArea.height - windowSize.height ) + interfaceArea.y );
 
         return { windowsPos.x, windowsPos.y, windowSize.width, windowSize.height };
     }

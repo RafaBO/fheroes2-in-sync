@@ -472,7 +472,7 @@ private:
 
     int32_t game_type;
     ZoomLevel _viewWorldZoomLevel{ ZoomLevel::ZoomLevel1 };
-    InterfaceType _interfaceType{ InterfaceType::GOOD };
+    InterfaceType _interfaceType{ InterfaceType::DYNAMIC };
     BattleTurnOrderState _battleTurnOrderState{ BattleTurnOrderState::OFF };
     bool _isMapSmoothScrollingEnabled{ false };
 

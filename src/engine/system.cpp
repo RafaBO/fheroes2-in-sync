@@ -286,7 +286,7 @@ bool System::isVirtualKeyboardSupported()
     return true;
 #elif defined( __EMSCRIPTEN__ )
     // A browser on a phone or tablet has no hardware keyboard: the game shows its own keyboard when a text field is touched.
-    return EM_ASM_INT( { return ( ( 'ontouchstart' in window ) || ( navigator.maxTouchPoints > 0 ) ) ? 1 : 0; } ) != 0;
+    return EM_ASM_INT( { return ( /Android|iPhone|iPad|iPod|Mobile/i.test( navigator.userAgent ) || ( window.matchMedia && window.matchMedia( '(pointer: coarse)' ).matches && !window.matchMedia( '(any-pointer: fine)' ).matches ) ) ? 1 : 0; } ) != 0;
 #else
     return false;
 #endif
@@ -300,7 +300,10 @@ bool System::isTouchLayoutWanted()
         var query = new URLSearchParams( location.search ).get( 'touch' );
         if ( query === '1' ) return 1;
         if ( query === '0' ) return 0;
-        return ( ( ( 'ontouchstart' in window ) || ( navigator.maxTouchPoints > 0 ) ) && window.innerWidth > window.innerHeight ) ? 1 : 0;
+        // Only a real phone or tablet: a computer with a touch screen (or a mouse next to it) keeps the normal layout.
+        var isPhoneAgent = /Android|iPhone|iPad|iPod|Mobile/i.test( navigator.userAgent );
+        var isCoarseOnly = window.matchMedia && window.matchMedia( '(pointer: coarse)' ).matches && !window.matchMedia( '(any-pointer: fine)' ).matches;
+        return ( ( isPhoneAgent || isCoarseOnly ) && window.innerWidth > window.innerHeight ) ? 1 : 0;
     } ) != 0;
 
     return isWanted;
