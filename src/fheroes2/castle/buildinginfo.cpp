@@ -99,7 +99,7 @@ namespace
     struct BuildingStats final
     {
         uint32_t type{ BUILD_NOTHING };
-        uint8_t allowedRaces{ Race::NONE };
+        uint32_t allowedRaces{ Race::NONE };
         Cost cost{};
     };
 

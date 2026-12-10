@@ -24,6 +24,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace Race
 {
@@ -38,14 +39,37 @@ namespace Race
         NECR = 0x20,
         MULT = 0x40,
         RAND = 0x80,
-        ALL = KNGT | BARB | SORC | WRLK | WZRD | NECR
+        ALL = KNGT | BARB | SORC | WRLK | WZRD | NECR,
+
+        // Frozen in Time races. They are added next to the six original ones and never replace them. The values are single bits above the
+        // original ones, so there is room for 24 races in all. The race is a 32-bit number in the saved game (castles, heroes, players), but still one byte
+        // in the map files, the map editor format and the list of races in the header of a saved game (Maps::FileInfo): see the handout of R4.
+        SEAE = 0x100, // Sea Elves
+        DWUH = 0x200, // Dwarven Underhive
+        FREE = 0x400, // Free Peoples
+        RUNA = 0x800, // The Runa
+        SWMP = 0x1000, // Swamp Masters
+        EXPANSION = SEAE | DWUH | FREE | RUNA | SWMP
     };
+
+    // The Frozen in Time races can be chosen only when the expansion rule set is on (off by default).
+    bool isExpansionRace( const int race );
+    bool isExpansionEnabled();
+    void setExpansionEnabled( const bool isEnabled );
+
+    // The races a player can choose from (and that "random" picks from), in the order of the choice screens. Without the expansion these are the six
+    // original ones. The "random" entry itself is not in the list.
+    const std::vector<int> & selectableRaces();
+
+    // The race in one byte, for the network and the map files: the number of its bit (Knight 0, Barbarian 1 ... Random 7, Sea Elves 8 ...); 255 for none.
+    uint8_t toIndex( const int race );
+    int fromIndex( const int index );
 
     const char * String( int race );
     const char * DoubleLinedString( int race );
     int Rand();
 
-    uint8_t IndexToRace( const int index );
+    int IndexToRace( const int index );
 
     uint32_t getRaceIcnIndex( const int race, const bool isActivePlayer );
 

@@ -313,7 +313,7 @@ namespace
     struct SeatTable
     {
         std::array<bool, colorCount> isAvailable{};
-        std::array<uint8_t, colorCount> race{};
+        std::array<int32_t, colorCount> race{};
         std::array<bool, colorCount> canChangeRace{};
         std::array<uint8_t, colorCount> owner{};
         std::array<bool, colorCount> isReady{};
@@ -707,7 +707,7 @@ namespace
 
         for ( int i = 0; i < colorCount; ++i ) {
             out.push_back( table.isAvailable[i] ? 1 : 0 );
-            out.push_back( table.race[i] );
+            out.push_back( Race::toIndex( table.race[i] ) );
             out.push_back( table.canChangeRace[i] ? 1 : 0 );
             out.push_back( table.owner[i] );
             out.push_back( table.isReady[i] ? 1 : 0 );
@@ -728,7 +728,10 @@ namespace
         size_t pos = 2;
         for ( int i = 0; i < colorCount; ++i ) {
             table.isAvailable[i] = in[pos++] != 0;
-            table.race[i] = in[pos++];
+            table.race[i] = Race::fromIndex( in[pos++] );
+            if ( table.race[i] != Race::NONE && ( table.race[i] & ( Race::ALL | Race::RAND | Race::EXPANSION ) ) == 0 ) {
+                table.race[i] = Race::RAND;
+            }
             table.canChangeRace[i] = in[pos++] != 0;
             table.owner[i] = in[pos++];
             table.isReady[i] = in[pos++] != 0;
@@ -738,7 +741,7 @@ namespace
     }
 
     // Host: a player (the host or a guest) takes a colour, or changes the faction of the colour he already has.
-    void claimSeat( SeatTable & table, const uint8_t owner, const int color, const uint8_t race, const bool isReady )
+    void claimSeat( SeatTable & table, const uint8_t owner, const int color, const int race, const bool isReady )
     {
         if ( color < 0 || color >= colorCount || !table.isAvailable[color] ) {
             return;
@@ -748,13 +751,13 @@ namespace
             return;
         }
 
-        const int validRaces[] = { Race::KNGT, Race::BARB, Race::SORC, Race::WRLK, Race::WZRD, Race::NECR, Race::RAND };
-        if ( std::find( std::begin( validRaces ), std::end( validRaces ), static_cast<int>( race ) ) == std::end( validRaces ) ) {
+        const std::vector<int> & validRaces = Race::selectableRaces();
+        if ( race != Race::RAND && std::find( validRaces.begin(), validRaces.end(), race ) == validRaces.end() ) {
             return;
         }
 
         const bool isSameSeat = table.owner[color] == owner;
-        const uint8_t oldRace = table.race[color];
+        const int oldRace = table.race[color];
 
         for ( int i = 0; i < colorCount; ++i ) {
             if ( i != color && table.owner[i] == owner ) {
@@ -869,7 +872,7 @@ namespace
         case MSG_CLAIM:
             if ( !seatsAreFinal && message.payload.size() == 3 ) {
                 const int colorIndex = message.payload[0];
-                claimSeat( seatTable, static_cast<uint8_t>( slot ), colorIndex, message.payload[1], message.payload[2] != 0 );
+                claimSeat( seatTable, static_cast<uint8_t>( slot ), colorIndex, Race::fromIndex( message.payload[1] ), message.payload[2] != 0 );
             }
             break;
         default:
@@ -1470,12 +1473,12 @@ namespace
         std::array<std::optional<std::chrono::steady_clock::time_point>, Online::maxGuests> linkDownSince;
 
         // The clicks of this player
-        const auto sendMyChoice = [&]( const int color, const uint8_t race, const bool isReady ) {
+        const auto sendMyChoice = [&]( const int color, const int race, const bool isReady ) {
             if ( isHost ) {
                 claimSeat( seatTable, ownerHost, color, race, isReady );
             }
             else {
-                sendToHost( MSG_CLAIM, 0, { static_cast<uint8_t>( color ), race, static_cast<uint8_t>( isReady ? 1 : 0 ) }, false );
+                sendToHost( MSG_CLAIM, 0, { static_cast<uint8_t>( color ), Race::toIndex( race ), static_cast<uint8_t>( isReady ? 1 : 0 ) }, false );
             }
         };
 
@@ -1567,17 +1570,17 @@ namespace
                     if ( i == mySeat ) {
                         // Own colour: a click on the faction changes it (where the map allows it).
                         if ( isRaceClicked && seatTable.canChangeRace[i] ) {
-                            sendMyChoice( i, static_cast<uint8_t>( Race::getNextRace( seatTable.race[i] ) ), false );
+                            sendMyChoice( i, Race::getNextRace( seatTable.race[i] ), false );
                         }
                     }
                     else if ( seatTable.owner[i] == ownerFree ) {
                         // A free colour: move there, keeping the faction that was chosen if the map lets us choose.
-                        const uint8_t race = mySeat >= 0 && seatTable.canChangeRace[i] ? seatTable.race[mySeat] : seatTable.race[i];
+                        const int race = mySeat >= 0 && seatTable.canChangeRace[i] ? seatTable.race[mySeat] : seatTable.race[i];
                         sendMyChoice( i, race, false );
                     }
                 }
                 else if ( i == mySeat && seatTable.canChangeRace[i] && le.MouseClickRight( raceRects[i] ) ) {
-                    sendMyChoice( i, static_cast<uint8_t>( Race::getPreviousRace( seatTable.race[i] ) ), false );
+                    sendMyChoice( i, Race::getPreviousRace( seatTable.race[i] ), false );
                 }
             }
 
@@ -1626,7 +1629,7 @@ namespace
             const bool isAvailable = player != nullptr && ( humanColors & color ) != 0;
 
             seatTable.isAvailable[i] = isAvailable;
-            seatTable.race[i] = player != nullptr ? static_cast<uint8_t>( player->GetRace() ) : static_cast<uint8_t>( Race::RAND );
+            seatTable.race[i] = player != nullptr ? player->GetRace() : static_cast<int>( Race::RAND );
             seatTable.canChangeRace[i] = isAvailable && info.AllowChangeRace( color );
         }
     }

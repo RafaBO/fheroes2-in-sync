@@ -10,7 +10,7 @@
     const ID_PREFIX = 'fh2sync-';
     const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
     // Both sides must run the same version of this file: a different number means the pages come from different builds.
-    const PROTOCOL_VERSION = 3;
+    const PROTOCOL_VERSION = 4;
     const MAX_GUESTS = 5;
     const CHUNK_SIZE = 16000;
     const PING_EVERY_MS = 2000;

@@ -284,7 +284,7 @@ public:
         return vec_kingdoms.GetKingdom( color );
     }
 
-    void addCastle( int32_t index, uint8_t race, PlayerColor color )
+    void addCastle( int32_t index, int race, PlayerColor color )
     {
         auto castle = std::make_unique<Castle>( index % width, index / width, race );
         castle->SetColor( color );

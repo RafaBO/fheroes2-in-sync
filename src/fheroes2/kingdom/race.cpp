@@ -22,13 +22,97 @@
  ***************************************************************************/
 #include "race.h"
 
+#include <algorithm>
 #include <cassert>
 
 #include "rand.h"
 #include "translations.h"
 
+namespace
+{
+    bool isExpansionOn = false;
+
+    struct ExpansionRaceInfo
+    {
+        int race;
+        const char * name;
+        const char * doubleLinedName;
+        bool isMagical;
+        bool isEvil;
+    };
+
+    const ExpansionRaceInfo expansionRaces[] = { { Race::SEAE, "Sea Elves", "Sea\nElves", true, false },
+                                                 { Race::DWUH, "Dwarven Underhive", "Dwarven\nUnderhive", false, false },
+                                                 { Race::FREE, "Free Peoples", "Free\nPeoples", false, false },
+                                                 { Race::RUNA, "The Runa", "The\nRuna", true, false },
+                                                 { Race::SWMP, "Swamp Masters", "Swamp\nMasters", false, true } };
+
+    const ExpansionRaceInfo * findExpansionRace( const int race )
+    {
+        for ( const ExpansionRaceInfo & info : expansionRaces ) {
+            if ( info.race == race ) {
+                return &info;
+            }
+        }
+
+        return nullptr;
+    }
+}
+
+bool Race::isExpansionRace( const int race )
+{
+    return findExpansionRace( race ) != nullptr;
+}
+
+bool Race::isExpansionEnabled()
+{
+    return isExpansionOn;
+}
+
+void Race::setExpansionEnabled( const bool isEnabled )
+{
+    isExpansionOn = isEnabled;
+}
+
+const std::vector<int> & Race::selectableRaces()
+{
+    static const std::vector<int> originalOnly{ Race::KNGT, Race::BARB, Race::SORC, Race::WRLK, Race::WZRD, Race::NECR };
+    static const std::vector<int> withExpansion{ Race::KNGT, Race::BARB, Race::SORC, Race::WRLK, Race::WZRD, Race::NECR,
+                                                 Race::SEAE, Race::DWUH, Race::FREE, Race::RUNA, Race::SWMP };
+
+    return isExpansionOn ? withExpansion : originalOnly;
+}
+
+uint8_t Race::toIndex( const int race )
+{
+    if ( race <= 0 || ( race & ( race - 1 ) ) != 0 ) {
+        // None, or not a single race (a mask of several)
+        return 255;
+    }
+
+    uint8_t index = 0;
+    for ( int bits = race; ( bits & 1 ) == 0; bits >>= 1 ) {
+        ++index;
+    }
+
+    return index;
+}
+
+int Race::fromIndex( const int index )
+{
+    if ( index < 0 || index >= 31 ) {
+        return Race::NONE;
+    }
+
+    return 1 << index;
+}
+
 const char * Race::String( int race )
 {
+    if ( const ExpansionRaceInfo * info = findExpansionRace( race ) ) {
+        return _( info->name );
+    }
+
     switch ( race ) {
     case Race::KNGT:
         return _( "Knight" );
@@ -59,6 +143,10 @@ const char * Race::String( int race )
 
 const char * Race::DoubleLinedString( int race )
 {
+    if ( const ExpansionRaceInfo * info = findExpansionRace( race ) ) {
+        return _( info->doubleLinedName );
+    }
+
     switch ( race ) {
     case Race::KNGT:
         return _( "doubleLined|Knight" );
@@ -89,26 +177,17 @@ const char * Race::DoubleLinedString( int race )
 
 int Race::Rand()
 {
-    switch ( Rand::Get( 1, 6 ) ) {
-    case 1:
-        return Race::KNGT;
-    case 2:
-        return Race::BARB;
-    case 3:
-        return Race::SORC;
-    case 4:
-        return Race::WRLK;
-    case 5:
-        return Race::WZRD;
-    default:
-        break;
-    }
+    const std::vector<int> & races = selectableRaces();
 
-    return Race::NECR;
+    return races[Rand::Get( 0, static_cast<uint32_t>( races.size() - 1 ) )];
 }
 
 bool Race::isMagicalRace( const int race )
 {
+    if ( const ExpansionRaceInfo * info = findExpansionRace( race ) ) {
+        return info->isMagical;
+    }
+
     switch ( race ) {
     case KNGT:
     case BARB:
@@ -128,6 +207,10 @@ bool Race::isMagicalRace( const int race )
 
 bool Race::isEvilRace( const int race )
 {
+    if ( const ExpansionRaceInfo * info = findExpansionRace( race ) ) {
+        return info->isEvil;
+    }
+
     switch ( race ) {
     case BARB:
     case WRLK:
@@ -147,27 +230,17 @@ bool Race::isEvilRace( const int race )
     return false;
 }
 
-uint8_t Race::IndexToRace( const int index )
+int Race::IndexToRace( const int index )
 {
-    switch ( index ) {
-    case 0:
-        return Race::KNGT;
-    case 1:
-        return Race::BARB;
-    case 2:
-        return Race::SORC;
-    case 3:
-        return Race::WRLK;
-    case 4:
-        return Race::WZRD;
-    case 5:
-        return Race::NECR;
-    case 6:
-        return Race::MULT;
-    case 7:
-        return Race::RAND;
-    default:
-        break;
+    // The indexes 0 to 7 are those of the map files; the others are the expansion races (never in the original map files).
+    if ( index < 0 || index > 30 ) {
+        return Race::NONE;
+    }
+
+    const int race = 1 << index;
+
+    if ( race <= Race::RAND || ( isExpansionOn && isExpansionRace( race ) ) ) {
+        return race;
     }
 
     return Race::NONE;
@@ -175,6 +248,11 @@ uint8_t Race::IndexToRace( const int index )
 
 uint32_t Race::getRaceIcnIndex( const int race, const bool isActivePlayer )
 {
+    if ( isExpansionRace( race ) ) {
+        // Placeholder until the races have their own icons
+        return isActivePlayer ? 57 : 76;
+    }
+
     switch ( race ) {
     case Race::KNGT:
         return isActivePlayer ? 51 : 70;
@@ -203,50 +281,36 @@ uint32_t Race::getRaceIcnIndex( const int race, const bool isActivePlayer )
 
 int Race::getNextRace( const int race )
 {
-    switch ( race ) {
-    case Race::KNGT:
-        return Race::BARB;
-    case Race::BARB:
-        return Race::SORC;
-    case Race::SORC:
-        return Race::WRLK;
-    case Race::WRLK:
-        return Race::WZRD;
-    case Race::WZRD:
-        return Race::NECR;
-    case Race::NECR:
-        return Race::RAND;
-    case Race::RAND:
-        return Race::KNGT;
-    default:
-        // Did you add a new race? Add the logic above
-        assert( 0 );
-        break;
+    // The order of the choice screens: the selectable races, then "random", then again the first one.
+    const std::vector<int> & races = selectableRaces();
+
+    if ( race == Race::RAND ) {
+        return races.front();
     }
-    return Race::NONE;
+
+    const auto iter = std::find( races.begin(), races.end(), race );
+    if ( iter == races.end() ) {
+        // An expansion race while the expansion is off (for example from another player): start again from the first one.
+        assert( isExpansionRace( race ) );
+        return races.front();
+    }
+
+    return iter + 1 == races.end() ? static_cast<int>( Race::RAND ) : *( iter + 1 );
 }
 
 int Race::getPreviousRace( const int race )
 {
-    switch ( race ) {
-    case Race::KNGT:
-        return Race::RAND;
-    case Race::BARB:
-        return Race::KNGT;
-    case Race::SORC:
-        return Race::BARB;
-    case Race::WRLK:
-        return Race::SORC;
-    case Race::WZRD:
-        return Race::WRLK;
-    case Race::NECR:
-        return Race::WZRD;
-    case Race::RAND:
-        return Race::NECR;
-    default:
-        // Did you add a new race? Add the logic above
-        assert( 0 );
-        break;
+    const std::vector<int> & races = selectableRaces();
+
+    if ( race == Race::RAND ) {
+        return races.back();
     }
-    return Race::NONE;
+
+    const auto iter = std::find( races.begin(), races.end(), race );
+    if ( iter == races.end() ) {
+        assert( isExpansionRace( race ) );
+        return races.back();
+    }
+
+    return iter == races.begin() ? static_cast<int>( Race::RAND ) : *( iter - 1 );
 }
