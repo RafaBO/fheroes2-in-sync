@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -120,6 +121,10 @@ namespace Online
     // Host: waits until the plan of every guest for the current day has arrived, then merges the plans into the game. The heroes of the guests keep the
     // routes they plotted. A guest who has left is replaced by the computer.
     WaitResult hostCollectGuestPlans( const WaitHooks & hooks );
+
+    // Host: a hero of a guest opens a treasure chest during the walk. The guest is asked whether to keep the gold (true) or take the experience (false).
+    // Returns nothing if the guest cannot be asked (no link, left, no answer in time); the caller then decides by itself.
+    std::optional<bool> hostAskChest( PlayerColor color, int heroId, uint32_t gold, uint32_t experience, const std::string & title, const std::string & message );
 
     // Host: remembers one step of the walk of the day (only the steps that moved a hero).
     void recordWalkStep( const int heroId, const int32_t from, const int32_t to );

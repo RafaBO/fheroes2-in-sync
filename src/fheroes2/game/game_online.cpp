@@ -89,7 +89,10 @@ namespace
         // Host to guest: the table of colours and who sits at each (during the choice of colours)
         MSG_SEATS = 5,
         // Guest to host: "I want this colour and faction"
-        MSG_CLAIM = 6
+        MSG_CLAIM = 6,
+        // Host to guest: "your hero opened a chest, gold or experience?"; guest to host: the answer
+        MSG_ASK = 7,
+        MSG_ANSWER = 8
     };
 
     constexpr uint8_t protocolVersion = 2;
@@ -336,6 +339,26 @@ namespace
     uint32_t receivedSnapshotDay{ 0 };
     uint32_t guestLoadedDay{ 0 };
     std::vector<int> dayStartHeroIds;
+
+    // A question of the host waiting for the guest's answer (guest side)
+    struct PendingAsk
+    {
+        bool isValid{ false };
+        uint32_t id{ 0 };
+        uint32_t heroId{ 0 };
+        uint32_t gold{ 0 };
+        uint32_t experience{ 0 };
+        std::string title;
+        std::string message;
+    };
+
+    PendingAsk pendingAsk;
+
+    // Host side: the question that was asked last and its answer
+    uint32_t askCounter{ 0 };
+    uint32_t askSlot{ 0 };
+    bool isAnswerReceived{ false };
+    bool answerKeepGold{ true };
 
     bool peerLeft{ false };
     std::string peerLeftMessage;
@@ -729,7 +752,7 @@ namespace
         for ( int i = 0; i < colorCount; ++i ) {
             table.isAvailable[i] = in[pos++] != 0;
             table.race[i] = Race::fromIndex( in[pos++] );
-            if ( table.race[i] != Race::NONE && ( table.race[i] & ( Race::ALL | Race::RAND | Race::EXPANSION ) ) == 0 ) {
+            if ( table.race[i] != Race::NONE && ( table.race[i] & ( Race::ALL | Race::MULT | Race::RAND | Race::EXPANSION ) ) == 0 ) {
                 table.race[i] = Race::RAND;
             }
             table.canChangeRace[i] = in[pos++] != 0;
@@ -751,8 +774,9 @@ namespace
             return;
         }
 
+        // The faction is checked only where it is going to be used (on a map with a fixed faction the colour keeps its own, whatever is sent).
         const std::vector<int> & validRaces = Race::selectableRaces();
-        if ( race != Race::RAND && std::find( validRaces.begin(), validRaces.end(), race ) == validRaces.end() ) {
+        if ( table.canChangeRace[color] && race != Race::RAND && std::find( validRaces.begin(), validRaces.end(), race ) == validRaces.end() ) {
             return;
         }
 
@@ -869,6 +893,16 @@ namespace
                 guest.planDay = message.day;
             }
             break;
+        case MSG_ANSWER:
+            if ( guest.isActive && static_cast<uint32_t>( slot ) == askSlot && message.payload.size() == 5 ) {
+                size_t pos = 0;
+                uint32_t id = 0;
+                if ( getU32( message.payload, pos, id ) && id == askCounter ) {
+                    answerKeepGold = message.payload[4] != 0;
+                    isAnswerReceived = true;
+                }
+            }
+            break;
         case MSG_CLAIM:
             if ( !seatsAreFinal && message.payload.size() == 3 ) {
                 const int colorIndex = message.payload[0];
@@ -952,6 +986,21 @@ namespace
                 seatTable = table;
                 seatTableReceived = true;
                 seatTableChanged = true;
+            }
+            break;
+        }
+        case MSG_ASK: {
+            const std::vector<uint8_t> & in = message.payload;
+            size_t pos = 0;
+            PendingAsk ask;
+            if ( getU32( in, pos, ask.id ) && getU32( in, pos, ask.heroId ) && getU32( in, pos, ask.gold ) && getU32( in, pos, ask.experience ) && pos < in.size() ) {
+                const size_t length = in[pos++];
+                if ( pos + length <= in.size() ) {
+                    ask.title.assign( in.begin() + pos, in.begin() + pos + length );
+                    ask.message.assign( in.begin() + pos + length, in.end() );
+                    ask.isValid = true;
+                    pendingAsk = std::move( ask );
+                }
             }
             break;
         }
@@ -1305,6 +1354,24 @@ namespace
             }
 
             pumpMessages();
+
+            if ( pendingAsk.isValid ) {
+                const PendingAsk ask = std::move( pendingAsk );
+                pendingAsk = PendingAsk();
+
+                const Heroes * hero = world.GetHeroes( static_cast<int>( ask.heroId ) );
+
+                // Without the hero the choice cannot be shown: the gold is taken.
+                const bool isKeepGold = hero == nullptr || Dialog::SelectGoldOrExp( ask.title, ask.message, ask.gold, ask.experience, *hero );
+
+                std::vector<uint8_t> payload;
+                putU32( payload, ask.id );
+                payload.push_back( isKeepGold ? 1 : 0 );
+                sendToHost( MSG_ANSWER, 0, payload, false );
+
+                drawEverything();
+                continue;
+            }
 
             if ( isDone() ) {
                 // The note and the buttons are taken off the screen
@@ -1718,6 +1785,73 @@ namespace Online
         }
 
         return std::any_of( guestSlots.begin(), guestSlots.end(), [color]( const GuestSlot & guest ) { return guest.isActive && guest.color == color; } );
+    }
+
+    std::optional<bool> hostAskChest( const PlayerColor color, const int heroId, const uint32_t gold, const uint32_t experience, const std::string & title,
+                                      const std::string & message )
+    {
+        if ( sessionRole != Role::HOST ) {
+            return {};
+        }
+
+        int slot = -1;
+        for ( int i = 0; i < maxGuests; ++i ) {
+            if ( guestSlots[i].isActive && guestSlots[i].color == color ) {
+                slot = i;
+                break;
+            }
+        }
+
+        if ( slot < 0 || linkSlotState( slot ) != 1 ) {
+            return {};
+        }
+
+        ++askCounter;
+        askSlot = static_cast<uint32_t>( slot );
+        isAnswerReceived = false;
+
+        std::vector<uint8_t> payload;
+        putU32( payload, askCounter );
+        putU32( payload, static_cast<uint32_t>( heroId ) );
+        putU32( payload, gold );
+        putU32( payload, experience );
+        const size_t titleLength = std::min<size_t>( title.size(), 200 );
+        payload.push_back( static_cast<uint8_t>( titleLength ) );
+        payload.insert( payload.end(), title.begin(), title.begin() + titleLength );
+        payload.insert( payload.end(), message.begin(), message.end() );
+        sendToSlot( slot, MSG_ASK, 0, payload );
+
+        fheroes2::Display & display = fheroes2::Display::instance();
+        LocalEvent & le = LocalEvent::Get();
+
+        {
+            const fheroes2::Text note( _( "A hero of another player opened a chest. Waiting for the choice..." ), fheroes2::FontType::normalYellow() );
+            const int32_t noteWidth = std::min( 330, display.width() - 20 );
+            const int32_t noteHeight = note.height( noteWidth - 12 );
+            fheroes2::Fill( display, 8, 8, noteWidth, noteHeight + 12, 0 );
+            fheroes2::DrawRect( display, { 8, 8, noteWidth, noteHeight + 12 }, 0xB0 );
+            note.draw( 14, 14, noteWidth - 12, display );
+            display.render();
+        }
+
+        const auto start = std::chrono::steady_clock::now();
+
+        while ( std::chrono::steady_clock::now() - start < std::chrono::seconds( 90 ) ) {
+            le.HandleEvents( false, true );
+            pumpMessages();
+
+            if ( isAnswerReceived ) {
+                return answerKeepGold;
+            }
+
+            if ( !guestSlots[slot].isActive || linkSlotState( slot ) != 1 ) {
+                break;
+            }
+
+            fheroes2::delayforMs( 20 );
+        }
+
+        return {};
     }
 
     const std::string & peerLeftText()

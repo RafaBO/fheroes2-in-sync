@@ -46,6 +46,7 @@
 #include "difficulty.h"
 #include "direction.h"
 #include "game.h"
+#include "game_online.h"
 #include "game_auto_playtest.h"
 #include "game_delays.h"
 #include "game_interface.h"
@@ -78,6 +79,7 @@
 #include "skill.h"
 #include "spell.h"
 #include "spell_info.h"
+#include "translations.h"
 #include "visit.h"
 #include "world.h"
 
@@ -707,7 +709,10 @@ namespace
 
         removeMainObjectFromTile( tile );
         resetObjectMetadata( tile );
-        hero.GetPath().Reset();
+        // A guest's hero carries on along the route the player plotted
+        if ( !Online::isRemoteColor( hero.GetColor() ) ) {
+            hero.GetPath().Reset();
+        }
     }
 
     void AIToTreasureChest( Heroes & hero, const MP2::MapObjectType objectType, int32_t dst_index )
@@ -750,6 +755,21 @@ namespace
                 }
 
                 const uint32_t exp = gold > 500 ? gold - 500 : 500;
+
+                // The hero of a guest: the player chooses, as in the normal game
+                if ( Online::isRemoteColor( hero.GetColor() ) ) {
+                    const std::string question = _(
+                        "After scouring the area, you fall upon a hidden treasure cache. You may take the gold or distribute the gold to the peasants for experience. Do you wish to keep the gold?" );
+
+                    if ( const std::optional<bool> keepGold = Online::hostAskChest( hero.GetColor(), hero.GetID(), gold, exp, MP2::StringObject( objectType ), question ); keepGold ) {
+                        if ( *keepGold ) {
+                            return { gold, {}, {} };
+                        }
+
+                        return { std::optional<uint32_t>{}, exp, {} };
+                    }
+                }
+
                 const uint32_t chanceToChooseExp = [&hero, exp]() -> uint32_t {
                     const Heroes::Role role = hero.getAIRole();
                     const int32_t kingdomGold = hero.GetKingdom().GetFunds().gold;
@@ -2235,8 +2255,10 @@ void AI::HeroesAction( Heroes & hero, const int32_t dst_index )
         // the tiles he passes through, such as engaging in battle with a monster guarding that tile.
         // After such an action, he may suffer losses in his army and/or spell points, or, conversely,
         // acquire additional skills, so a reassessment of the hero's potential targets is required.
-        // Force this reassessment by resetting the hero's path.
-        hero.GetPath().Reset();
+        // Force this reassessment by resetting the hero's path. The hero of a guest keeps the route the player plotted.
+        if ( !Online::isRemoteColor( hero.GetColor() ) ) {
+            hero.GetPath().Reset();
+        }
 
         AI::Planner::Get().HeroesActionComplete( hero, dst_index, objectType );
     }
