@@ -95,7 +95,7 @@ namespace
         MSG_ANSWER = 8
     };
 
-    constexpr uint8_t protocolVersion = 2;
+    constexpr uint8_t protocolVersion = 3;
 
     struct Message
     {
@@ -977,6 +977,8 @@ namespace
                     receivedWalk = std::move( walk );
                     receivedSnapshot.assign( in.begin() + pos, in.end() );
                     receivedSnapshotDay = message.day;
+                    // A question of the day that is over is of no use any more.
+                    pendingAsk = PendingAsk();
                 }
             }
             break;
@@ -1836,7 +1838,7 @@ namespace Online
 
         const auto start = std::chrono::steady_clock::now();
 
-        while ( std::chrono::steady_clock::now() - start < std::chrono::seconds( 90 ) ) {
+        while ( std::chrono::steady_clock::now() - start < std::chrono::seconds( 30 ) ) {
             le.HandleEvents( false, true );
             pumpMessages();
 

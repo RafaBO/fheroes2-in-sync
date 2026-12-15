@@ -259,7 +259,7 @@
         const reset = () => { zoom = 1; offX = 0; offY = 0; canvas.style.width = ''; canvas.style.height = ''; canvas.style.left = ''; canvas.style.top = ''; button.style.display = 'none'; };
         button.addEventListener('click', reset);
         button.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
-        window.addEventListener('resize', () => { if (zoom > 1) apply(); });
+        window.addEventListener('resize', () => { if (zoom > 1) reset(); });
         window.fh2ZoomReset = reset;
 
         const measure = touches => {
@@ -268,14 +268,17 @@
         };
 
         window.addEventListener('touchstart', e => {
-            if (e.touches.length === 2) {
+            if (e.touches.length === 1) {
                 window.fh2ZoomGesture = false;
+            }
+            if (e.touches.length === 2) {
                 gesture = Object.assign(measure(e.touches), { start: measure(e.touches), z: zoom, ox: offX, oy: offY, time: Date.now(), moved: false });
             }
         }, { capture: true, passive: true });
 
         window.addEventListener('touchmove', e => {
-            if (!gesture || e.touches.length < 2) return;
+            if (e.touches.length !== 2) { gesture = null; return; }
+            if (!gesture) return;
             const m = measure(e.touches);
             if (!gesture.moved && (Math.abs(m.d - gesture.start.d) > 14 || Math.hypot(m.cx - gesture.start.cx, m.cy - gesture.start.cy) > 14)) {
                 gesture.moved = true;
@@ -294,9 +297,8 @@
         }, { capture: true, passive: false });
 
         window.addEventListener('touchend', e => {
-            if (e.touches.length === 0) {
-                // The flag is read by the game while it handles this very event; it is cleared a moment later.
-                setTimeout(() => { window.fh2ZoomGesture = false; }, 100);
+            // The flag stays until the next gesture starts (the game reads it when it handles the release of the second finger).
+            if (e.touches.length !== 2) {
                 gesture = null;
             }
         }, { capture: true, passive: true });

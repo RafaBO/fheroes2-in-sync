@@ -391,10 +391,11 @@ Castle::CastleDialogReturnValue Castle::OpenDialog( const bool openConstructionW
 
     fheroes2::Rect exitTapArea = buttonExit.area();
     if ( isTouchTown ) {
+        // Only up and to the left: below and to the right are the border and other buttons.
         exitTapArea.x -= 16;
         exitTapArea.y -= 16;
-        exitTapArea.width += 32;
-        exitTapArea.height += 32;
+        exitTapArea.width += 16;
+        exitTapArea.height += 16;
     }
 
     // Cache a vector of castle buildings in the order they are rendered.
