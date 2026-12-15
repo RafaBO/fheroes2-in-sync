@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>fheroes2</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -8,6 +9,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/progress.js/0.1.0/progress.min.js" integrity="sha512-CklrzCqwODBOEJHJq73SZrgWC7xcxssgg5M1xokosfDDz2/nLTCuMDyc51gbJtb8DriV4EYjJSlklPH5Ejn9XA==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/progress.js/0.1.0/progressjs.min.css" integrity="sha512-ovRFHsWpnYUBNZd/8CmbaWAKBDO8xb0l5Y8PdIae1O5RXO2QyU3CZGNzuYuE0CQHKazIzWMQpnTn26WpPjexfw==" crossorigin="anonymous" referrerpolicy="no-referrer" />
   <style>
+      html, body { overflow: hidden; }
       body { margin: 0; height: 0; font-family: "Roboto", serif;}
       #canvas {
           height: 100vh;
@@ -17,7 +19,24 @@
           background: url(./fheroes2.jpeg) center center;
           background-size: cover;
           position: absolute;
+          left: 0;
+          top: 0;
           z-index: 10;
+          touch-action: none;
+      }
+      #zoomReset {
+          display: none;
+          position: fixed;
+          left: 50%;
+          top: 4px;
+          transform: translateX(-50%);
+          z-index: 200;
+          padding: 4px 12px;
+          font-size: 16px;
+          opacity: 0.75;
+          border: 1px solid #000;
+          border-radius: 6px;
+          background: #e8d8a0;
       }
       #uploader, #launcher {
           z-index: 100;
@@ -214,5 +233,74 @@
     });
 
     document.head.append(Object.assign(document.createElement('script'), {src: './fheroes2.js'}));
+</script>
+<button id="zoomReset" type="button">Reset zoom</button>
+<script>
+    // Pinch zoom of the whole screen (two fingers: spread to zoom in, pinch to zoom out, move both fingers to pan). The canvas is made bigger (not scaled
+    // with a transform), so the game still finds out correctly where a finger touched. One finger works as always. A short tap with two fingers stays
+    // a right click; a pinch or pan is not a click (the game is told through window.fh2ZoomGesture).
+    (() => {
+        const MAX_ZOOM = 4;
+        let zoom = 1, offX = 0, offY = 0;
+        let gesture = null;
+        const button = document.getElementById('zoomReset');
+
+        const apply = () => {
+            const w = window.innerWidth, h = window.innerHeight;
+            zoom = Math.min(MAX_ZOOM, Math.max(1, zoom));
+            offX = Math.min(0, Math.max(w * (1 - zoom), offX));
+            offY = Math.min(0, Math.max(h * (1 - zoom), offY));
+            canvas.style.width = (w * zoom) + 'px';
+            canvas.style.height = (h * zoom) + 'px';
+            canvas.style.left = offX + 'px';
+            canvas.style.top = offY + 'px';
+            button.style.display = zoom > 1.001 ? 'block' : 'none';
+        };
+        const reset = () => { zoom = 1; offX = 0; offY = 0; canvas.style.width = ''; canvas.style.height = ''; canvas.style.left = ''; canvas.style.top = ''; button.style.display = 'none'; };
+        button.addEventListener('click', reset);
+        button.addEventListener('touchstart', e => e.stopPropagation(), { passive: true });
+        window.addEventListener('resize', () => { if (zoom > 1) apply(); });
+        window.fh2ZoomReset = reset;
+
+        const measure = touches => {
+            const a = touches[0], b = touches[1];
+            return { cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) };
+        };
+
+        window.addEventListener('touchstart', e => {
+            if (e.touches.length === 2) {
+                window.fh2ZoomGesture = false;
+                gesture = Object.assign(measure(e.touches), { start: measure(e.touches), z: zoom, ox: offX, oy: offY, time: Date.now(), moved: false });
+            }
+        }, { capture: true, passive: true });
+
+        window.addEventListener('touchmove', e => {
+            if (!gesture || e.touches.length < 2) return;
+            const m = measure(e.touches);
+            if (!gesture.moved && (Math.abs(m.d - gesture.start.d) > 14 || Math.hypot(m.cx - gesture.start.cx, m.cy - gesture.start.cy) > 14)) {
+                gesture.moved = true;
+                window.fh2ZoomGesture = true;
+            }
+            if (gesture.moved) {
+                // The point of the screen under the middle of the fingers stays under the middle of the fingers.
+                const newZoom = Math.min(MAX_ZOOM, Math.max(1, gesture.z * m.d / gesture.start.d));
+                const k = newZoom / gesture.z;
+                zoom = newZoom;
+                offX = m.cx - (gesture.start.cx - gesture.ox) * k;
+                offY = m.cy - (gesture.start.cy - gesture.oy) * k;
+                apply();
+                e.preventDefault();
+            }
+        }, { capture: true, passive: false });
+
+        window.addEventListener('touchend', e => {
+            if (e.touches.length === 0) {
+                // The flag is read by the game while it handles this very event; it is cleared a moment later.
+                setTimeout(() => { window.fh2ZoomGesture = false; }, 100);
+                gesture = null;
+            }
+        }, { capture: true, passive: true });
+        window.addEventListener('touchcancel', () => { window.fh2ZoomGesture = false; gesture = null; }, { capture: true, passive: true });
+    })();
 </script>
 </body>

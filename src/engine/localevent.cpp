@@ -23,6 +23,10 @@
 
 #include "localevent.h"
 
+#if defined( __EMSCRIPTEN__ )
+#include <emscripten.h>
+#endif
+
 #include <cassert>
 #include <cmath>
 #include <cstdlib>
@@ -1240,6 +1244,39 @@ LocalEvent & LocalEvent::Get()
     return le;
 }
 
+void LocalEvent::updateTouchLongPress()
+{
+    // A finger held in one place for about half a second is a right button press. If the finger moves, it is a drag or a scroll instead.
+    constexpr int32_t maxMovementPx = 14;
+    constexpr std::chrono::milliseconds holdTime( 500 );
+
+    if ( !_isFirstFingerDown || _isTouchLongPressRight || _isTwoFingerGestureInProgress || _isFirstFingerMoved || !( _actionStates & MOUSE_PRESSED ) ) {
+        return;
+    }
+
+    if ( std::abs( _mouseCursorPos.x - _firstFingerDownPos.x ) > maxMovementPx || std::abs( _mouseCursorPos.y - _firstFingerDownPos.y ) > maxMovementPx ) {
+        _isFirstFingerMoved = true;
+        return;
+    }
+
+    if ( std::chrono::steady_clock::now() - _firstFingerDownTime < holdTime ) {
+        return;
+    }
+
+    // Cancel the left press (it was not released, so no click happens) and press the right button at the same place.
+    resetStates( MOUSE_PRESSED );
+    resetStates( DRAG_ONGOING );
+
+    _mousePressRightPos = _mouseCursorPos;
+    _mouseButtonLongPressDelay.reset();
+
+    setStates( MOUSE_PRESSED );
+    setStates( MOUSE_TOUCH );
+
+    _currentMouseButton = MouseButtonType::MOUSE_BUTTON_RIGHT;
+    _isTouchLongPressRight = true;
+}
+
 bool LocalEvent::HandleEvents( const bool sleepAfterEventProcessing /* = true */, const bool allowExit /* = false */ )
 {
     // Event processing might be computationally heavy.
@@ -1269,6 +1306,8 @@ bool LocalEvent::HandleEvents( const bool sleepAfterEventProcessing /* = true */
     if ( _engine->isControllerValid() ) {
         ProcessControllerAxisMotion();
     }
+
+    updateTouchLongPress();
 
     // We can have more than one event which requires rendering. We must render only once and only when sleeping is expected.
     fheroes2::Rect renderRoi;
@@ -1380,6 +1419,7 @@ void LocalEvent::onTouchFingerEvent( const TouchFingerEventType eventType, const
         _emulatedPointerPos.y
             = static_cast<double>( screenResolution.height * position.y - windowRect.y ) * ( static_cast<double>( display.height() ) / windowRect.height );
 #else
+        // SDL already converts the touch position to the game screen (the black bars of a differently shaped window are taken into account).
         _emulatedPointerPos.x = static_cast<double>( position.x ) * display.width();
         _emulatedPointerPos.y = static_cast<double>( position.y ) * display.height();
 #endif
@@ -1403,17 +1443,47 @@ void LocalEvent::onTouchFingerEvent( const TouchFingerEventType eventType, const
                 _mouseButtonLongPressDelay.reset();
 
                 setStates( MOUSE_PRESSED );
+
+                _isFirstFingerDown = true;
+                _isFirstFingerMoved = false;
+                _isTouchLongPressRight = false;
+                _firstFingerDownTime = std::chrono::steady_clock::now();
+                _firstFingerDownPos = _mouseCursorPos;
             }
             else if ( eventType == TouchFingerEventType::FINGER_EVENT_UP ) {
-                _mouseReleaseLeftPos = _mouseCursorPos;
+                if ( _isTouchLongPressRight ) {
+                    // The finger was held long enough to be a right button press: this is its release.
+                    _mouseReleaseRightPos = _mouseCursorPos;
 
-                resetStates( MOUSE_PRESSED );
-                resetStates( DRAG_ONGOING );
+                    resetStates( MOUSE_PRESSED );
+                    resetStates( DRAG_ONGOING );
 
-                setStates( MOUSE_RELEASED );
+                    setStates( MOUSE_RELEASED );
+                    setStates( MOUSE_TOUCH );
+
+                    _currentMouseButton = MouseButtonType::MOUSE_BUTTON_RIGHT;
+                }
+                else {
+                    _mouseReleaseLeftPos = _mouseCursorPos;
+
+                    resetStates( MOUSE_PRESSED );
+                    resetStates( DRAG_ONGOING );
+
+                    setStates( MOUSE_RELEASED );
+
+                    _currentMouseButton = MouseButtonType::MOUSE_BUTTON_LEFT;
+                }
+
+                _isFirstFingerDown = false;
+                _isTouchLongPressRight = false;
+            }
+            else if ( !_isTouchLongPressRight ) {
+                _currentMouseButton = MouseButtonType::MOUSE_BUTTON_LEFT;
             }
 
-            _currentMouseButton = MouseButtonType::MOUSE_BUTTON_LEFT;
+            if ( eventType == TouchFingerEventType::FINGER_EVENT_DOWN ) {
+                _currentMouseButton = MouseButtonType::MOUSE_BUTTON_LEFT;
+            }
         }
     }
     else if ( eventFingerId == _fingerIds.second ) {
@@ -1429,6 +1499,7 @@ void LocalEvent::onTouchFingerEvent( const TouchFingerEventType eventType, const
             // gesture simulates the operation of the right mouse button and ends when both fingers are
             // removed from the screen.
             _isTwoFingerGestureInProgress = true;
+            _isFirstFingerDown = false;
         }
         else if ( eventType == TouchFingerEventType::FINGER_EVENT_UP ) {
             _mouseReleaseRightPos = _mouseCursorPos;
@@ -1436,8 +1507,17 @@ void LocalEvent::onTouchFingerEvent( const TouchFingerEventType eventType, const
             resetStates( MOUSE_PRESSED );
             resetStates( DRAG_ONGOING );
 
-            setStates( MOUSE_RELEASED );
-            setStates( MOUSE_TOUCH );
+#if defined( __EMSCRIPTEN__ )
+            // The two fingers were used to zoom or move the picture of the page: this is not a right click.
+            const bool isZoomGesture = EM_ASM_INT( { return ( typeof window !== 'undefined' && window.fh2ZoomGesture ) ? 1 : 0; } ) != 0;
+#else
+            const bool isZoomGesture = false;
+#endif
+
+            if ( !isZoomGesture ) {
+                setStates( MOUSE_RELEASED );
+                setStates( MOUSE_TOUCH );
+            }
         }
 
         _currentMouseButton = MouseButtonType::MOUSE_BUTTON_RIGHT;

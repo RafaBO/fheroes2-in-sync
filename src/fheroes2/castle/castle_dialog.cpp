@@ -49,6 +49,7 @@
 #include "icn.h"
 #include "image.h"
 #include "interface_gamearea.h"
+#include "system.h"
 #include "kingdom.h"
 #include "localevent.h"
 #include "m82.h"
@@ -382,7 +383,19 @@ Castle::CastleDialogReturnValue Castle::OpenDialog( const bool openConstructionW
 
     // Kingdom resources.
     const fheroes2::Rect & rectResource = fheroes2::drawResourcePanel( GetKingdom().GetFunds(), display, dialogRoi.getPosition() );
-    const fheroes2::Rect resActiveArea( rectResource.x, rectResource.y, rectResource.width, buttonExit.area().y - rectResource.y - 3 );
+
+    // On a phone the finger is much bigger than the Exit button, which sits right under the resources. The area of the resources ends higher up
+    // and the Exit button can be hit in a larger area around it.
+    const bool isTouchTown = System::isTouchLayoutWanted();
+    const fheroes2::Rect resActiveArea( rectResource.x, rectResource.y, rectResource.width, buttonExit.area().y - rectResource.y - ( isTouchTown ? 20 : 3 ) );
+
+    fheroes2::Rect exitTapArea = buttonExit.area();
+    if ( isTouchTown ) {
+        exitTapArea.x -= 16;
+        exitTapArea.y -= 16;
+        exitTapArea.width += 32;
+        exitTapArea.height += 32;
+    }
 
     // Cache a vector of castle buildings in the order they are rendered.
     const CastleDialog::BuildingsRenderQueue cacheBuildings( *this, dialogRoi.getPosition() );
@@ -514,7 +527,7 @@ Castle::CastleDialogReturnValue Castle::OpenDialog( const bool openConstructionW
             buttonExit.drawOnState( le.isMouseLeftButtonPressedAndHeldInArea( buttonExit.area() ) );
 
             // Check buttons for closing this castle's window.
-            if ( le.MouseClickLeft( buttonExit.area() ) || Game::HotKeyCloseWindow() ) {
+            if ( le.MouseClickLeft( exitTapArea ) || Game::HotKeyCloseWindow() ) {
                 result = CastleDialogReturnValue::Close;
 
                 // Disable fast scroll for resolutions where the exit button is directly above the border.

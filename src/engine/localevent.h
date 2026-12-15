@@ -526,6 +526,15 @@ private:
     // Is the two-finger gesture currently being processed
     bool _isTwoFingerGestureInProgress = false;
 
+    // Touch screens: a finger that stays on the screen without moving becomes a right mouse button press (touch and hold), like the two-finger tap.
+    bool _isFirstFingerDown{ false };
+    bool _isFirstFingerMoved{ false };
+    bool _isTouchLongPressRight{ false };
+    std::chrono::steady_clock::time_point _firstFingerDownTime;
+    fheroes2::Point _firstFingerDownPos;
+
+    void updateTouchLongPress();
+
     static void StopSounds();
     static void ResumeSounds();
 
